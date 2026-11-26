@@ -138,14 +138,44 @@ importJobsRouter.get(
               jsonb_array_length(coalesce(j.result->'items', '[]'::jsonb)) as items,
               coalesce((select count(*)
                           from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e
-                         where e->'match' is not null and e->'match' <> 'null'::jsonb), 0)::int as matched
+                         where e->'match' is not null and e->'match' <> 'null'::jsonb), 0)::int as matched,
+              coalesce(jsonb_array_length(j.result->'warnings'), 0)
+                + coalesce((select sum(jsonb_array_length(coalesce(e->'warnings', '[]'::jsonb)))
+                              from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e), 0) as warnings,
+              coalesce((select sum(coalesce((e->>'lineSum')::float8, 0))
+                          from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e), 0)::float8 as "linesSum"
          from import_jobs j
          left join users u on u.id = j.created_by
         order by j.id desc
         limit $1`,
       [limit]
     );
-    res.json(rows);
+    // Критичность считаем здесь: «критично» — суммы не сходятся или разбор пустой;
+    // «внимание» — есть замечания либо не напечатан итог; «ок» — сверять нечего.
+    res.json(
+      rows.map((r: {
+        status: JobStatus;
+        items: number;
+        warnings: number;
+        totalSum: number | null;
+        linesSum: number | null;
+      }) => {
+        let critical: 'high' | 'medium' | 'low' | null = null;
+        if (r.status === 'failed') critical = 'high';
+        else if (r.status === 'parsed' || r.status === 'posted') {
+          const items = Number(r.items ?? 0);
+          const warnings = Number(r.warnings ?? 0);
+          const total = r.totalSum == null ? null : Number(r.totalSum);
+          const sum = Number(r.linesSum ?? 0);
+          const tol = total != null ? Math.max(1, Math.abs(total) * 0.005) : 0;
+          if (items === 0) critical = 'high';
+          else if (total != null && Math.abs(sum - total) > tol) critical = 'high';
+          else if (total == null || warnings > 0) critical = 'medium';
+          else critical = 'low';
+        }
+        return { ...r, critical };
+      })
+    );
   })
 );
 

@@ -246,6 +246,10 @@ export interface ImportJobSummary {
   totalSum: number | null;
   items: number;
   matched: number;
+  /** Всего замечаний разбора: документ + строки. */
+  warnings: number;
+  /** Критичность проверки: суммы не сходятся / есть замечания / всё чисто. */
+  critical: 'high' | 'medium' | 'low' | null;
 }
 
 /** Карточка задания: полный результат разбора для проверки и проведения. */

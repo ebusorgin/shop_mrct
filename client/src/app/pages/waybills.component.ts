@@ -390,6 +390,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .j-time{font-size:11px;margin-top:2px}
     .j-err{font-size:11px;color:#c62828;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .j-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+    .j-warn-count{display:inline-block;min-width:20px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums;margin-right:6px}
+    .j-crit{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+    .j-crit.high{background:#fde7e7;color:#b71c1c}
+    .j-crit.medium{background:#fff4d6;color:#8a5a00}
+    .j-crit.low{background:var(--green-soft);color:var(--green)}
     .j-hint{margin:8px 0 0;font-size:11.5px}
     @media (max-width:640px){
       .sm-docnums{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
@@ -444,7 +449,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
         </div>
         @if (jobsErr()) { <div class="err">{{ jobsErr() }}</div> }
         <table class="tbl stack">
-          <tr class="th-row"><th>Файл</th><th>Загрузил</th><th>Статус</th><th>Документ</th><th class="num">Позиции</th><th></th></tr>
+          <tr class="th-row"><th>Файл</th><th>Загрузил</th><th>Статус</th><th>Документ</th><th class="num">Позиции</th><th>Замечания</th><th></th></tr>
           @for (j of jobs(); track j.id) {
             <tr>
               <td class="wide">
@@ -467,6 +472,17 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
               </td>
               <td class="num" data-l="позиции">
                 @if (j.items) { {{ j.matched }}/{{ j.items }} } @else { — }
+              </td>
+              <td data-l="замечания">
+                @if (j.critical) {
+                  <span class="j-warn-count" [title]="'Замечаний: ' + j.warnings">{{ j.warnings }}</span>
+                  <span [class]="'j-crit ' + j.critical"
+                        [title]="j.critical === 'high' ? 'Суммы не сходятся или разбор пустой — проверьте перед приёмом' : j.critical === 'medium' ? 'Есть замечания или не напечатан итог' : 'Замечаний нет'">
+                    {{ j.critical === 'high' ? 'критично' : j.critical === 'medium' ? 'внимание' : 'ок' }}
+                  </span>
+                } @else {
+                  <span class="muted">—</span>
+                }
               </td>
               <td class="nw j-actions">
                 @if (j.status === 'parsed') {

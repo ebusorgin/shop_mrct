@@ -368,6 +368,8 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .sm-empty p{margin:0;max-width:540px;color:#8a5a00;background:#fff7e2;border:1px solid #f0d9a6;border-radius:8px;padding:8px 12px;font-size:13px}
     .sm-empty-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
     .sm-empty-file{font-size:12px}
+    .doc-link{background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit;text-decoration:underline}
+    .doc-link:disabled{cursor:default;text-decoration:none;opacity:.7}
 
     .sm-check-ico{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;background:#fff;flex:0 0 auto}
     .sm-check-title{font-weight:700;margin-right:2px}
@@ -717,12 +719,15 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
             <b>Похоже, это не накладная</b>
             <p>{{ impWarns()[0] || 'ИИ не нашёл ни одной товарной строки — проверьте, что снят весь лист.' }}</p>
             <div class="sm-empty-actions">
+              <button type="button" class="btn" [disabled]="!impGallery().length" (click)="openDocFile()">📷 Посмотреть фото</button>
               <button type="button" class="btn primary" (click)="resetSmart()">Снять другой документ</button>
               @if (pendFiles().length) {
                 <button type="button" class="btn" [disabled]="impBusy()" (click)="reparseWithTranscript()">🔍 перечитать фото</button>
               }
             </div>
-            @if (p.fileName) { <span class="muted sm-empty-file">📎 {{ p.fileName }}</span> }
+            @if (p.fileName) {
+              <button type="button" class="muted sm-empty-file doc-link" (click)="openDocFile()" [disabled]="!impGallery().length">📎 {{ p.fileName }}</button>
+            }
           </div>
         } @else {
 <div class="sm-passport">
@@ -1333,8 +1338,15 @@ export class WaybillsComponent implements OnInit {
   isPdf(url: string): boolean {
     return url.startsWith('data:application/pdf') || url.includes('mime=application/pdf');
   }
-  openGallery(i: number | null): void {
-    if (i == null) return;
+  /** Открыть первый лист текущего документа — в том числе когда разбор пустой («не накладная»). */
+  openDocFile(): void {
+    const url = this.impGallery()[0];
+    if (!url) return;
+    if (this.isPdf(url)) this.openPdf(url);
+    else this.openGallery(0);
+  }
+
+  openGallery(i: number | null): void {    if (i == null) return;
     const url = this.impGallery()[i];
     if (!url) return;
     if (this.isPdf(url)) {

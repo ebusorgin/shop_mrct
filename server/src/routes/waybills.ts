@@ -111,7 +111,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
     if (u.factor !== 1) throw new ApiError(400, `Приход в «${it.unitId}» запрещён: хранение только в базовых (г/мл/шт)`);
     // базовая единица продукта + его коэффициенты пересчёта размерностей — для перевода и проверки
     const { rows: pr } = await client.query(
-      'select name, unit_id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from products where id = $1',
+      'select name, unit_id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials where id = $1',
       [it.productId]
     );
     if (!pr.length) throw new ApiError(400, `Продукт #${it.productId} не найден`);
@@ -272,7 +272,7 @@ waybillsRouter.get(
               i.qty::float8 as qty, i.unit_id as "unitId", u.code as "unitCode",
               i.price::float8 as price, i.vat_rate::float8 as "vatRate", i.vat_amount::float8 as "vatAmount"
          from waybill_items i
-         join products p on p.id = i.product_id
+         join materials p on p.id = i.product_id
          join units u on u.id = i.unit_id
         where i.waybill_id = $1 order by i.id`,
       [req.params.id]
@@ -357,7 +357,7 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
 
     const { rows: items } = await c.query(
       `select i.product_id as "productId", i.qty::float8 as qty, i.unit_id as "unitId", p.unit_id as "baseUnitId"
-         from waybill_items i join products p on p.id = i.product_id where i.waybill_id = $1`,
+         from waybill_items i join materials p on p.id = i.product_id where i.waybill_id = $1`,
       [waybillId]
     );
     if (!items.length) throw new ApiError(409, 'У накладной нет позиций — отменять нечего');

@@ -343,13 +343,13 @@ export function baseLine(
   return { qty, price, unitCode: code, unitId, forecast, doubt, notes };
 }
 
-/** Каталог + алиасы — и для промпта, и для детерминированного матчинга. */
+/** Каталог сырья + алиасы — и для промпта, и для детерминированного матчинга. */
 async function loadCatalog(): Promise<{ products: CatalogProduct[]; byNormName: Map<string, CatalogProduct>; byAlias: Map<string, CatalogProduct> }> {
   const { rows } = await pool.query(`
     select p.id, p.name, pc.name as category, u.code as "unitCode",
            coalesce(json_agg(distinct a.alias_raw) filter (where a.alias_raw is not null), '[]')::jsonb as aliases
-      from products p
-      join product_categories pc on pc.id = p.category_id
+      from materials p
+      join material_categories pc on pc.id = p.category_id
       join units u on u.id = p.unit_id
       left join product_aliases a on a.product_id = p.id
      where p.active
@@ -384,10 +384,10 @@ async function trgmCandidates(norm: string): Promise<{ productId: number; name: 
     `select t.product_id as "productId", t.name, max(t.sim)::float8 as sim
        from (
          select p.id as product_id, p.name, similarity(p.name, $1) as sim
-           from products p where similarity(p.name, $1) > 0.30
+           from materials p where similarity(p.name, $1) > 0.30
          union all
          select a.product_id, p.name, similarity(a.alias, $1) as sim
-           from product_aliases a join products p on p.id = a.product_id
+           from product_aliases a join materials p on p.id = a.product_id
           where similarity(a.alias, $1) > 0.30
        ) t
       group by t.product_id, t.name
@@ -498,7 +498,7 @@ importRouter.post(
     const unitByCode = new Map(units.map((u) => [u.code, u]));
     // коэффициенты пересчёта размерностей по товарам — чтобы кросс-размерный приход (шт<->г<->мл) сошёлся
     const { rows: convRows } = await pool.query(
-      'select id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from products'
+      'select id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials'
     );
     const convByProduct = new Map<number, ProdConv>(
       convRows.map((r: { id: number; gp: number | null; mp: number | null; gm: number | null }) => [
@@ -891,7 +891,7 @@ importRouter.post(
       const validIds = new Set(catalog.products.map((p) => p.id));
       const unitByCode = new Map(units.map((u) => [u.code, u]));
       const { rows: convRows } = await pool.query(
-        'select id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from products'
+        'select id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials'
       );
       const convByProduct = new Map<number, ProdConv>(
         convRows.map((r: { id: number; gp: number | null; mp: number | null; gm: number | null }) => [
@@ -1950,7 +1950,7 @@ interface CategoryOption { id: number; name: string }
 
 async function loadCategoryOptions(): Promise<CategoryOption[]> {
   const { rows } = await pool.query<{ id: number; name: string }>(
-    'select id, name from product_categories order by position, name'
+    'select id, name from material_categories order by position, name'
   );
   return rows.map((r) => ({ id: Number(r.id), name: String(r.name) }));
 }
@@ -2089,12 +2089,12 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
         const unitReq = reqNum(create, 'unitId');
         const { rows: u } = await client.query('select base_factor::float8 as f from units where id = $1', [unitReq]);
         if (!u.length || u[0].f !== 1) throw new ApiError(400, 'Складская единица у новой позиции должна быть базовой (г/мл/шт)');
-        const { rows: ex } = await client.query('select id from products where lower(name) = lower($1)', [name]);
+        const { rows: ex } = await client.query('select id from materials where lower(name) = lower($1)', [name]);
         if (ex.length) {
           productId = ex[0].id as number; // такое название уже есть — дописываемся к нему
         } else {
           const { rows: ins } = await client.query(
-            `insert into products (name, category_id, unit_id, created_by, updated_by) values ($1, $2, $3, $4, $4) returning id`,
+            `insert into materials (name, category_id, unit_id, created_by, updated_by) values ($1, $2, $3, $4, $4) returning id`,
             [name, categoryId, unitReq, actor?.id ?? null]
           );
           productId = ins[0].id as number;
@@ -2103,12 +2103,12 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
         }
       } else {
         productId = reqNum(raw, 'productId');
-        const { rows: ok } = await client.query('select 1 from products where id = $1', [productId]);
+        const { rows: ok } = await client.query('select 1 from materials where id = $1', [productId]);
         if (!ok.length) throw new ApiError(400, `Позиция #${productId} не найдена`);
       }
 
       // запоминаем написание из документа, если оно не совпадает с названием позиции
-      const { rows: pn } = await client.query('select name from products where id = $1', [productId]);
+      const { rows: pn } = await client.query('select name from materials where id = $1', [productId]);
       const alias = normName(rawName);
       if (alias && alias !== normName(pn[0].name)) {
         // Алиас — устойчивая связка «написание → товар». Если он уже закреплён

@@ -454,7 +454,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
             <tr>
               <td class="wide">
                 {{ j.fileName }}
-                @if (j.fileCount > 1) { <span class="muted">· {{ sheetsWord(j.fileCount) }}</span> }
+                @if (j.fileCount > 1) { <span class="muted">· {{ sheetsWord(j.fileCount) }} одной накладной</span> }
                 @if (j.createdAt) { <div class="muted j-time">{{ fmtWhen(j.createdAt) }}</div> }
               </td>
               <td class="nw small muted" data-l="загрузил">{{ j.author || '—' }}</td>
@@ -742,7 +742,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                   <img class="thumb" [src]="curUrl()" alt="Фото накладной" title="Кликните, чтобы открыть во весь экран" (click)="openGallery(curLb() ?? 0)" />
                 }
               }
-              <span class="sm-ai" [title]="p.fileName">🤖 ИИ · {{ p.fileName }}@if (p.extraFiles?.length) { · {{ sheetsWord(p.extraFiles!.length) }} }</span>
+              <span class="sm-ai" [title]="p.fileName">🤖 ИИ · {{ p.fileName }}@if (p.extraFiles?.length) { · {{ sheetsWord(1 + p.extraFiles!.length) }} одной накладной }</span>
               @if (pendFiles().length) {
                 <button type="button" class="btn sm" [disabled]="impBusy()"
                         title="Перечитать фото и показать, что именно увидел ИИ — когда цифра в строке не сходится"

@@ -381,6 +381,28 @@ create table if not exists waybill_items (
 
 comment on column waybill_items.vat_rate is 'Ставка PDV в процентах; null = нет данных / без PDV';
 
+-- ---------- Фоновый «Умный приход» ----------
+-- Фото уходит в очередь, разбор идёт на сервере; результат хранится здесь,
+-- поэтому закрытый браузер не теряет накладную. Подтверждение привязывает задание
+-- к проведённой накладной (waybill_id).
+create table if not exists import_jobs (
+  id          serial primary key,
+  created_by  int references users(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  status      text not null default 'queued'
+              check (status in ('queued','parsing','parsed','failed','posted','cancelled')),
+  files       jsonb not null default '[]'::jsonb,
+  result      jsonb,
+  error       text,
+  waybill_id  int references waybills(id) on delete set null,
+  started_at  timestamptz,
+  finished_at timestamptz
+);
+
+create index if not exists import_jobs_status_idx on import_jobs (status, id);
+create index if not exists import_jobs_created_idx on import_jobs (created_at desc);
+
 -- ---------- Точки продаж, пользователи и сессии ----------
 
 create table if not exists stores (
@@ -1008,6 +1030,9 @@ comment on table movements is
 
 comment on table waybills is
   'Шапки приходных накладных поставщиков: номер, дата, поставщик, суммы, ставки, статус posted или reversed, фото и сканы документа, данные приёмки и отмены.';
+
+comment on table import_jobs is
+  'Фоновые задания «Умного прихода»: сохранённые фото, статус разбора, JSON результата, ошибка и привязка к проведённой накладной. Позволяют закрыть браузер во время распознавания.';
 
 comment on table waybill_items is
   'Строки приходной накладной в единицах документа: количество, цена без PDV, ставка и сумма налога. На склад количество попадает пересчитанным в базовые единицы.';

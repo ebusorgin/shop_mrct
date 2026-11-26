@@ -762,10 +762,7 @@ importRouter.post(
 importRouter.post(
   '/parse-cli',
   wrap(async (req, res) => {
-    const startedAt = Date.now();
     const body = req.body ?? {};
-    const jobId = typeof body.jobId === 'string' ? body.jobId : '';
-    const log = logSink(req.user?.id, jobId);
     interface InFile { fileName: string; mime: string; base64: string }
     let list: InFile[];
     if (Array.isArray(body.files) && body.files.length) {
@@ -800,6 +797,42 @@ importRouter.post(
       fs.writeFileSync(path.join(config.uploadsDir, stored), bufs[idx]);
       return stored;
     });
+    const result = await runInvoiceParseCli({
+      actor: req.user,
+      jobId: typeof body.jobId === 'string' ? body.jobId : '',
+      debug: body.debug === true,
+      files: list.map((f, idx) => ({ fileName: f.fileName, mime: f.mime, buf: bufs[idx], stored: storedFiles[idx] })),
+    });
+    res.json(result);
+  })
+);
+
+/**
+ * Запуск конвейера «Умного прихода» без HTTP: общий для /parse-cli, фоновой очереди и тестов.
+ * Файлы уже сохранены в uploads, буферы переданы вызывающим кодом.
+ */
+export interface ParseCliSavedFile {
+  fileName: string;
+  mime: string;
+  buf: Buffer;
+  stored: string;
+}
+
+export interface ParseCliRunInput {
+  actor: Actor;
+  jobId?: string;
+  debug?: boolean;
+  files: ParseCliSavedFile[];
+}
+
+export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Record<string, unknown>> {
+  const startedAt = Date.now();
+  const { actor, jobId = '', debug = false } = input;
+  const log = logSink(actor?.id, jobId);
+  const list = input.files.map((f) => ({ fileName: f.fileName, mime: f.mime, base64: '' }));
+  const bufs = input.files.map((f) => f.buf);
+  const totalBytes = bufs.reduce((s, b) => s + b.length, 0);
+  const storedFiles = input.files.map((f) => f.stored);
     const fileName = list[0].fileName;
     const storedFile = storedFiles[0];
     const extraStored = storedFiles.slice(1).map((stored, idx) => ({ stored, name: list[idx + 1].fileName }));
@@ -906,7 +939,7 @@ importRouter.post(
         const reason = /^(НЕ\s*НАКЛАДНАЯ|NOT\s+(AN\s+)?INVOICE)$/i.test(rawReason) ? '' : rawReason;
         // «Модель не увидела картинку» — это не плохое фото, а сбой передачи файла ИИ:
         // просить переснять лист бессмысленно, нужна понятная причина для администратора.
-        res.json({
+        return {
           storedFile,
           fileName,
           extraFiles: extraStored,
@@ -923,9 +956,8 @@ importRouter.post(
           corrections: [],
           serviceLines: [],
           discounts: { total: null, items: [], doubt: null },
-          ...(body.debug === true ? { transcript, timings } : {}),
-        });
-        return;
+          ...(debug === true ? { transcript, timings } : {}),
+        };
       }
 
       // ── агент «Каталог» ─────────────────────────────────────────────
@@ -1017,12 +1049,12 @@ importRouter.post(
       // строкой (WFC — GLN/банковский счёт сверху), а «Primalac: MIX MARKT» — наш склад.
       // Модель тут не нужна: ищем реквизиты в транскрипции, нового поставщика заводим сразу.
       {
-        const supplierHit = await resolveOrCreateSupplier(doc, transcript, { actorId: req.user?.id ?? null });
+        const supplierHit = await resolveOrCreateSupplier(doc, transcript, { actorId: actor?.id ?? null });
         if (supplierHit) {
           if (supplierHit.created) {
             log('stage', `Новый поставщик: ${supplierHit.ref.name} — добавлен в справочник`);
             docFixes.push(`Поставщик добавлен в справочник: ${supplierHit.ref.name}`);
-            await audit(req.user, {
+            await audit(actor, {
               action: 'create',
               entity: 'supplier',
               entityId: supplierHit.ref.id,
@@ -1912,7 +1944,7 @@ importRouter.post(
         );
       }
 
-      res.json({
+      return {
         storedFile,
         fileName,
         extraFiles: extraStored,
@@ -1937,13 +1969,12 @@ importRouter.post(
           items: outDiscounts,
           doubt: null,
         },
-        ...(body.debug === true ? { transcript, timings } : {}),
-      });
+        ...(debug === true ? { transcript, timings } : {}),
+      };
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
-  })
-);
+}
 
 /** Категории номенклатуры из настроек — id для записи, name только как ярлык для ИИ. */
 interface CategoryOption { id: number; name: string }

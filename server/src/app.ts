@@ -10,6 +10,7 @@ import { stockRouter } from './routes/stock';
 import { packagesRouter } from './routes/packages';
 import { waybillsRouter } from './routes/waybills';
 import { importRouter } from './routes/import';
+import { importJobsRouter } from './routes/import-jobs';
 import { productionMapRouter } from './routes/production-map';
 import { recipesRouter } from './routes/recipes';
 import { dashboardRouter } from './routes/dashboard';
@@ -57,6 +58,8 @@ export function createApp(): express.Express {
   app.use('/api/packages', requireOffice, packagesRouter);
   app.use('/api/waybills', requireOffice, waybillsRouter);
   app.use('/api/import', requireOffice, importRouter);
+  // фоновая очередь «Умного прихода»: /api/import/jobs/*
+  app.use('/api/import', requireOffice, importJobsRouter);
   // единая карта производства: общий граф сырьё -> операции -> рецептуры
   app.use('/api/production-map', requireOffice, productionMapRouter);
   // рецептуры новой модели: products + product_nodes + product_skus (только чтение)

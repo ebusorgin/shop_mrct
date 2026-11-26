@@ -31,6 +31,7 @@ export type AuditAction =
 export type AuditEntity =
   | 'product'
   | 'waybill'
+  | 'import_job'
   | 'semi'
   | 'tech_card'
   | 'dish'

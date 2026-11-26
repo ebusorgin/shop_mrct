@@ -125,6 +125,27 @@ export class ApiService {
     return this.http.post<M.ImportParseResult>(`${this.base}/import/parse-cli`, body);
   }
 
+  // ---- фоновый «Умный приход» ----
+  /** Отправить фото в очередь распознавания: ответ приходит сразу, разбор идёт на сервере. */
+  importJobCreate$(files: { fileName: string; mime: string; base64: string }[]): Observable<{ id: number }> {
+    return this.http.post<{ id: number }>(`${this.base}/import/jobs`, { files });
+  }
+  importJobs$(): Observable<M.ImportJobSummary[]> {
+    return this.http.get<M.ImportJobSummary[]>(`${this.base}/import/jobs`);
+  }
+  importJob$(id: number): Observable<M.ImportJobDetail> {
+    return this.http.get<M.ImportJobDetail>(`${this.base}/import/jobs/${id}`);
+  }
+  importJobConfirm$(id: number, body: unknown): Observable<M.ImportConfirmResult> {
+    return this.http.post<M.ImportConfirmResult>(`${this.base}/import/jobs/${id}/confirm`, body);
+  }
+  importJobCancel$(id: number): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/import/jobs/${id}/cancel`, {});
+  }
+  importJobRetry$(id: number): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/import/jobs/${id}/retry`, {});
+  }
+
   productCatalogs$(): Observable<M.ProductCatalog[]> {
     return this.http.get<M.ProductCatalog[]>(`${this.base}/meta/product-catalogs`);
   }

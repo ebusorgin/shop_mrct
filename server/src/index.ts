@@ -7,6 +7,7 @@ import { pool } from './db';
 import { ensureAdminUser, purgeExpiredSessions } from './services/auth';
 import { attachLogWs } from './services/ws-log';
 import { attachQoderWs } from './services/ws-qoder';
+import { startImportQueue } from './services/import-queue';
 
 async function main(): Promise<void> {
   await initDb();
@@ -23,6 +24,10 @@ async function main(): Promise<void> {
   attachLogWs(server);
   // чат с Qoder: поток «мыслей», текста и инструментов вместо опроса по HTTP
   attachQoderWs(server);
+  // фоновый «Умный приход»: вернуть прерванные задания и начать разбор из очереди
+  await startImportQueue().catch((e: unknown) => {
+    console.error('[import-jobs] очередь не запущена:', e instanceof Error ? e.message : e);
+  });
   server.listen(config.port, config.host, () => {
     console.log(`MIX markt CRM API: http://${config.host}:${config.port}/api`);
   });

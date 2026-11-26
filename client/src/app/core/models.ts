@@ -226,6 +226,41 @@ export interface ImportConfirmResult {
   aliasesSaved: number;
 }
 
+/** Статус фонового задания «Умного прихода». */
+export type ImportJobStatus = 'queued' | 'parsing' | 'parsed' | 'failed' | 'posted' | 'cancelled';
+
+/** Строка списка «Накладные в работе» — без байтов и полного результата. */
+export interface ImportJobSummary {
+  id: number;
+  status: ImportJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  author: string;
+  waybillId: number | null;
+  error: string | null;
+  fileName: string;
+  fileCount: number;
+  number: string | null;
+  supplier: string | null;
+  docDate: string | null;
+  totalSum: number | null;
+  items: number;
+  matched: number;
+}
+
+/** Карточка задания: полный результат разбора для проверки и проведения. */
+export interface ImportJobDetail {
+  id: number;
+  status: ImportJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  author: string;
+  files: { stored: string; name: string; mime: string }[];
+  result: ImportParseResult | null;
+  error: string | null;
+  waybillId: number | null;
+}
+
 export interface WaybillItem {
   id?: number;
   productId: number;
@@ -724,7 +759,7 @@ export type AuditAction =
 
 /** Раздел системы, к которому относится запись. */
 export type AuditEntity =
-  | 'product' | 'waybill' | 'semi' | 'tech_card' | 'batch'
+  | 'product' | 'waybill' | 'import_job' | 'semi' | 'tech_card' | 'batch'
   | 'store' | 'user' | 'stock' | 'setting';
 
 /** Одна запись журнала: кто, что, когда и с какими деталями. */

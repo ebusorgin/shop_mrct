@@ -258,6 +258,7 @@ export class AuditComponent implements OnInit {
   private readonly ENTITIES: Record<string, string> = {
     product: 'Товар',
     waybill: 'Накладная',
+    import_job: 'Умный приход',
     semi: 'Полуфабрикат',
     tech_card: 'Техкарта',
     dish: 'Изделие',

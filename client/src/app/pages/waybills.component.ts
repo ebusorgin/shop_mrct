@@ -5,7 +5,7 @@ import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { LogService } from '../core/log.service';
-import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, ImportDiscount } from '../core/models';
+import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, ImportDiscount, ImportJobSummary, ImportJobStatus } from '../core/models';
 import { cents, fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, today, trim } from '../core/format';
 import { currencySymbol } from '../core/currency';
 
@@ -386,6 +386,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .sm-docnums .mini{width:100%;max-width:none}
     .sm-result-sum{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:13px}
     .sm-result-sum b{font-variant-numeric:tabular-nums}
+    .jobs-panel{margin-bottom:14px}
+    .j-time{font-size:11px;margin-top:2px}
+    .j-err{font-size:11px;color:#c62828;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .j-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+    .j-hint{margin:8px 0 0;font-size:11.5px}
     @media (max-width:640px){
       .sm-docnums{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
       .sm-docnums .f:last-child{grid-column:1/-1}
@@ -428,6 +433,61 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     <h1 class="page-title">📥 Входящие накладные</h1>
     @if (err()) { <div class="err">{{ err() }}</div> }
     @if (msg()) { <div class="ok-msg">{{ msg() }}</div> }
+
+    @if (jobs().length || jobsErr()) {
+      <div class="panel jobs-panel">
+        <div class="row" style="align-items:center">
+          <h3 style="margin:0">🗂 Накладные в работе</h3>
+          <span class="badge gray">{{ jobs().length }}</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn sm" (click)="loadJobs()" [disabled]="jobBusy()">Обновить</button>
+        </div>
+        @if (jobsErr()) { <div class="err">{{ jobsErr() }}</div> }
+        <table class="tbl stack">
+          <tr class="th-row"><th>Файл</th><th>Загрузил</th><th>Статус</th><th>Документ</th><th class="num">Позиции</th><th></th></tr>
+          @for (j of jobs(); track j.id) {
+            <tr>
+              <td class="wide">
+                {{ j.fileName }}
+                @if (j.fileCount > 1) { <span class="muted">· {{ sheetsWord(j.fileCount) }}</span> }
+                @if (j.createdAt) { <div class="muted j-time">{{ fmtWhen(j.createdAt) }}</div> }
+              </td>
+              <td class="nw small muted" data-l="загрузил">{{ j.author || '—' }}</td>
+              <td data-l="статус">
+                <span [class]="jobStatusBadge(j.status)">{{ jobStatusLabel(j.status) }}</span>
+                @if (j.error) { <div class="j-err" [title]="j.error">{{ j.error }}</div> }
+              </td>
+              <td data-l="документ">
+                @if (j.number || j.supplier) {
+                  <b>{{ j.number || 'без номера' }}</b>
+                  <span class="muted">{{ j.supplier }}@if (j.docDate) { · {{ j.docDate }} }@if (j.totalSum != null) { · {{ fmtMoney(j.totalSum) }} }</span>
+                } @else {
+                  <span class="muted">—</span>
+                }
+              </td>
+              <td class="num" data-l="позиции">
+                @if (j.items) { {{ j.matched }}/{{ j.items }} } @else { — }
+              </td>
+              <td class="nw j-actions">
+                @if (j.status === 'parsed') {
+                  <button type="button" class="btn sm primary" [disabled]="jobBusy()" (click)="openJob(j)">Открыть</button>
+                }
+                @if (j.status === 'posted' && j.waybillId) {
+                  <button type="button" class="btn sm" (click)="openJob(j)">Накладная</button>
+                }
+                @if (j.status === 'failed') {
+                  <button type="button" class="btn sm" (click)="retryJob(j)">Повторить</button>
+                }
+                @if (j.status === 'queued' || j.status === 'parsed' || j.status === 'failed') {
+                  <button type="button" class="btn sm" title="Отменить задание" (click)="cancelJob(j)">✕</button>
+                }
+              </td>
+            </tr>
+          }
+        </table>
+        <p class="muted j-hint">Разбор идёт на сервере — страницу можно закрыть и вернуться позже.</p>
+      </div>
+    }
 
     <div class="grid2 wl">
       <!-- ===== список ===== -->
@@ -642,7 +702,9 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
             <p>{{ impWarns()[0] || 'ИИ не нашёл ни одной товарной строки — проверьте, что снят весь лист.' }}</p>
             <div class="sm-empty-actions">
               <button type="button" class="btn primary" (click)="resetSmart()">Снять другой документ</button>
-              <button type="button" class="btn" [disabled]="impBusy()" (click)="reparseWithTranscript()">🔍 перечитать фото</button>
+              @if (pendFiles().length) {
+                <button type="button" class="btn" [disabled]="impBusy()" (click)="reparseWithTranscript()">🔍 перечитать фото</button>
+              }
             </div>
             @if (p.fileName) { <span class="muted sm-empty-file">📎 {{ p.fileName }}</span> }
           </div>
@@ -665,9 +727,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                 }
               }
               <span class="sm-ai" [title]="p.fileName">🤖 ИИ · {{ p.fileName }}@if (p.extraFiles?.length) { · {{ sheetsWord(p.extraFiles!.length) }} }</span>
-              <button type="button" class="btn sm" [disabled]="impBusy()"
-                      title="Перечитать фото и показать, что именно увидел ИИ — когда цифра в строке не сходится"
-                      (click)="reparseWithTranscript()">🔍 сверить с фото</button>
+              @if (pendFiles().length) {
+                <button type="button" class="btn sm" [disabled]="impBusy()"
+                        title="Перечитать фото и показать, что именно увидел ИИ — когда цифра в строке не сходится"
+                        (click)="reparseWithTranscript()">🔍 сверить с фото</button>
+              }
               <label class="btn sm" title="Добавить ещё лист к этой накладной и перечитать документ">
                 ＋ лист
                 <input class="hidden-file" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" (change)="addPagesAndReparse($event)" />
@@ -1084,7 +1148,11 @@ export class WaybillsComponent implements OnInit {
 
   ngOnInit(): void {
     this.reload();
-    this.destroyRef.onDestroy(() => clearTimeout(this.autoTimer));
+    this.loadJobs();
+    this.destroyRef.onDestroy(() => {
+      clearTimeout(this.autoTimer);
+      if (this.jobsTimer) clearTimeout(this.jobsTimer);
+    });
     // живой канал логов держим открытым заранее — первые события разбора не потеряются
     this.logs.connect();
     this.api.products$().subscribe((p) => this.products.set(p));
@@ -1195,6 +1263,13 @@ export class WaybillsComponent implements OnInit {
     return 1;
   });
   parsed = signal<ImportParseResult | null>(null);
+  /** Открытое задание фонового разбора: подтверждение пойдёт через /import/jobs/:id/confirm. */
+  jobId = signal<number | null>(null);
+  /** Список «Накладные в работе»: последние задания с сервера. */
+  jobs = signal<ImportJobSummary[]>([]);
+  jobsErr = signal('');
+  jobBusy = signal(false);
+  private jobsTimer: ReturnType<typeof setTimeout> | null = null;
   impItems = signal<ImpDraft[]>([]);
   impBusy = signal(false);
   impSaving = signal(false);
@@ -1219,7 +1294,9 @@ export class WaybillsComponent implements OnInit {
   impGallery = computed<string[]>(() => {
     const p = this.parsed();
     if (!p) return this.pendFiles().map((f) => f.dataUrl);
-    const first = this.pendFiles()[0]?.dataUrl;
+    const first =
+      this.pendFiles()[0]?.dataUrl ??
+      (p.storedFile ? `/api/import/file/${encodeURIComponent(p.storedFile)}` : undefined);
     const extras =
       this.extrasPreview().length === p.extraFiles?.length
         ? this.extrasPreview()
@@ -1289,6 +1366,7 @@ export class WaybillsComponent implements OnInit {
   resetSmart(): void {
     if (this.impBusy()) return;
     this.parsed.set(null);
+    this.jobId.set(null);
     this.impFilter.set('all');
     this.impItems.set([]);
     this.pendFiles.set([]);
@@ -1566,21 +1644,140 @@ export class WaybillsComponent implements OnInit {
     ).then((rs) => rs.filter((x): x is { uid: string; name: string; mime: string; dataUrl: string } => !!x && !!x.dataUrl));
   }
 
-  /** Собрать из выбранных фото ОДну накладную: один вызов ИИ на весь пакет. */
+  /** Собрать из выбранных фото ОДну накладную и отправить её в фоновый разбор. */
   parseFiles(): void {
     clearTimeout(this.autoTimer);
     const list = this.pendFiles();
     if (!list.length || this.impBusy()) return;
     this.impErr.set('');
-    this.parsed.set(null);
-    this.impItems.set([]);
-    this.curLb.set(null);
     this.impBusy.set(true);
-    this.doParse(list);
+    this.api
+      .importJobCreate$(
+        list.map((f) => ({ fileName: f.name, mime: f.mime, base64: f.dataUrl.split(',')[1] ?? '' }))
+      )
+      .subscribe({
+        next: (r) => {
+          this.impBusy.set(false);
+          this.pendFiles.set([]);
+          this.extrasPreview.set([]);
+          this.lastPackage = [];
+          this.msg.set(
+            `Фото отправлено в распознавание (#${r.id}) — страницу можно закрыть. Результат появится в «Накладные в работе».`
+          );
+          this.loadJobs();
+        },
+        error: (e) => {
+          this.impBusy.set(false);
+          this.impErr.set(httpErr(e));
+        },
+      });
   }
 
-  private doParse(list: { uid: string; name: string; mime: string; dataUrl: string }[], debug = false): void {
-    this.lastPackage = list;
+  /** Загрузить список заданий; пока есть активные — опрашивать каждые 4 секунды. */
+  loadJobs(): void {
+    if (this.jobsTimer) {
+      clearTimeout(this.jobsTimer);
+      this.jobsTimer = null;
+    }
+    this.api.importJobs$().subscribe({
+      next: (v) => {
+        this.jobs.set(v);
+        this.jobsErr.set('');
+        this.scheduleJobsPoll();
+      },
+      error: (e) => this.jobsErr.set(httpErr(e)),
+    });
+  }
+
+  private scheduleJobsPoll(): void {
+    const active = this.jobs().some((j) => j.status === 'queued' || j.status === 'parsing');
+    if (!active) return;
+    this.jobsTimer = setTimeout(() => this.loadJobs(), 4000);
+  }
+
+  jobStatusLabel(s: ImportJobStatus): string {
+    switch (s) {
+      case 'queued': return 'в очереди';
+      case 'parsing': return 'распознаётся…';
+      case 'parsed': return 'готово к проверке';
+      case 'failed': return 'ошибка';
+      case 'posted': return 'проведено';
+      case 'cancelled': return 'отменено';
+    }
+  }
+
+  jobStatusBadge(s: ImportJobStatus): string {
+    switch (s) {
+      case 'queued': return 'badge gray';
+      case 'parsing': return 'badge blue';
+      case 'parsed': return 'badge amber';
+      case 'failed': return 'badge red';
+      case 'posted': return 'badge green';
+      case 'cancelled': return 'badge gray';
+    }
+  }
+
+  /** Открыть готовое задание в карточке разбора; проведённое — сразу в накладной. */
+  openJob(j: ImportJobSummary): void {
+    if (j.status === 'posted' && j.waybillId) {
+      this.open(j.waybillId);
+      return;
+    }
+    if (j.status !== 'parsed') return;
+    this.jobBusy.set(true);
+    this.jobsErr.set('');
+    this.impErr.set('');
+    this.confirmErr.set('');
+    this.api.importJob$(j.id).subscribe({
+      next: (d) => {
+        this.jobBusy.set(false);
+        const r = d.result;
+        if (!r) {
+          this.jobsErr.set('Сервер не вернул результат разбора');
+          return;
+        }
+        this.jobId.set(d.id);
+        this.parsed.set(r);
+        this.discNotes.set([]);
+        this.pendFiles.set([]);
+        this.extrasPreview.set([]);
+        this.curLb.set(null);
+        this.impNumber = r.doc.number ?? '';
+        this.impSupplier = r.doc.supplier ?? '';
+        this.impDate = r.doc.date ?? today();
+        this.impDocNet = r.doc.totalSum ?? null;
+        this.impDocVat = r.doc.totalVat ?? null;
+        this.impDocGross = r.doc.totalGross ?? null;
+        this.impFilter.set('all');
+        this.impItems.set(r.items.map((it) => this.toDraft(it)));
+        this.impFileName.set(r.fileName);
+        queueMicrotask(() => document.getElementById('smart')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      },
+      error: (e) => {
+        this.jobBusy.set(false);
+        this.jobsErr.set(httpErr(e));
+      },
+    });
+  }
+
+  cancelJob(j: ImportJobSummary): void {
+    this.api.importJobCancel$(j.id).subscribe({
+      next: () => {
+        if (this.jobId() === j.id) this.resetSmart();
+        this.loadJobs();
+      },
+      error: (e) => this.jobsErr.set(httpErr(e)),
+    });
+  }
+
+  retryJob(j: ImportJobSummary): void {
+    this.api.importJobRetry$(j.id).subscribe({
+      next: () => this.loadJobs(),
+      error: (e) => this.jobsErr.set(httpErr(e)),
+    });
+  }
+
+  private doParse(list: { uid: string; name: string; mime: string; dataUrl: string }[], debug = false): void {    this.lastPackage = list;
     const jobId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -2141,13 +2338,16 @@ export class WaybillsComponent implements OnInit {
             : null,
       })),
     };
-    this.api.importConfirm$(body).subscribe({
+    const job = this.jobId();
+    const req$ = job != null ? this.api.importJobConfirm$(job, body) : this.api.importConfirm$(body);
+    req$.subscribe({
       next: (r) => {
         this.impSaving.set(false);
         const created = r.created.length ? ` · создано: ${r.created.map((c) => `«${c.name}»`).join(', ')}` : '';
         const aliasNote = r.aliasesSaved ? ` · 🔖 запомнено ${r.aliasesSaved} псевдонимов` : '';
         this.msg.set(`Накладная №${body.number} приходована с файла ✓${created}${aliasNote}`);
         this.parsed.set(null);
+        this.jobId.set(null);
         this.impItems.set([]);
         this.impFileName.set('');
         this.pendFiles.set([]);
@@ -2157,6 +2357,7 @@ export class WaybillsComponent implements OnInit {
         this.logs.clear();
         this.detail.set(null);
         this.reload();
+        this.loadJobs();
       },
       error: (e) => {
         this.impSaving.set(false);

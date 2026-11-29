@@ -366,7 +366,9 @@
       <table class="tbl rep monthly">
         <thead>
           <tr>
-            <th>Элемент номенклатуры</th>
+            <th class="sortable" (click)="sortBy('name')">
+              Элемент номенклатуры <span class="arrow">{{ arrow('name') }}</span>
+            </th>
             <th class="num">
               Средняя цена без вычета скидок, {{ currencySymbol() }}
               <button type="button" class="hint" aria-label="Что значит «без вычета скидок»"
@@ -375,30 +377,30 @@
             <th class="num">
               Средняя цена, {{ currencySymbol() }}
               <button type="button" class="hint" aria-label="Как считается средняя цена"
-                      [appHint]="'Выручка ÷ количество в единице позиции. Цена берётся текущая из фасовки.'">?</button>
+                      [appHint]="'Выручка ÷ вес в кг. Цена берётся текущая из фасовки, упаковки пересчитаны в вес.'">?</button>
             </th>
-            <th class="num">
-              Количество
+            <th class="num sortable" (click)="sortBy('qty')">
+              Количество <span class="arrow">{{ arrow('qty') }}</span>
               <button type="button" class="hint" aria-label="В каких единицах количество"
-                      [appHint]="'Количество в единице позиции: кг, л, шт или порции — как в отчёте-отгрузке (Otpremnica).'">?</button>
+                      [appHint]="'Вес отгруженной продукции в кг (объём 1 л = 1 кг); у штучной позиции без веса — штуки. Упаковки и порции пересчитаны в вес.'">?</button>
             </th>
             <th class="num">
               Выручка без вычета скидок, {{ currencySymbol() }}
               <button type="button" class="hint" aria-label="Выручка без скидок"
                       [appHint]="'Скидки в CRM не хранятся — сумма совпадает с фактической выручкой.'">?</button>
             </th>
-            <th class="num">
-              Выручка, {{ currencySymbol() }}
+            <th class="num sortable" (click)="sortBy('revenue')">
+              Выручка, {{ currencySymbol() }} <span class="arrow">{{ arrow('revenue') }}</span>
               <button type="button" class="hint" aria-label="Как считается выручка"
                       [appHint]="'Сумма по продажным ценам фасовок без PDV. PDV 20 % начисляется сверху в Otpremnica.'">?</button>
             </th>
-            <th class="num">
-              Валовая прибыль, {{ currencySymbol() }}
+            <th class="num sortable" (click)="sortBy('profit')">
+              Валовая прибыль, {{ currencySymbol() }} <span class="arrow">{{ arrow('profit') }}</span>
               <button type="button" class="hint" aria-label="Как считается прибыль"
                       [appHint]="'Выручка минус себестоимость. Если себестоимость не задана, её выручка в прибыль не входит — строка помечается звёздочкой.'">?</button>
             </th>
-            <th class="num">
-              Наценка, %
+            <th class="num sortable" (click)="sortBy('markupPct')">
+              Наценка, % <span class="arrow">{{ arrow('markupPct') }}</span>
               <button type="button" class="hint" aria-label="Как считается наценка"
                       [appHint]="'Валовая прибыль ÷ себестоимость × 100.'">?</button>
             </th>
@@ -412,8 +414,8 @@
               <button type="button" class="hint" aria-label="Что значит «без количественного учёта»"
                       [appHint]="'Готовая продукция в CRM не ведётся по складскому количеству — как в исходной форме выгрузки.'">?</button>
             </th>
-            <th class="num">
-              % от выручки
+            <th class="num sortable" (click)="sortBy('sharePct')">
+              % от выручки <span class="arrow">{{ arrow('sharePct') }}</span>
               <button type="button" class="hint" aria-label="Доля в выручке"
                       [appHint]="'Доля строки в общей выручке выбранного периода и фильтров.'">?</button>
             </th>
@@ -474,8 +476,9 @@
     <p class="foot-note">
       Скидок в CRM нет — колонки «без вычета скидок» повторяют фактические. Цены и себестоимость указаны без PDV,
       поэтому валовая прибыль уже без НДС. Готовая продукция не ведётся по складскому количеству.
-      Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки; количество — сумма по строкам
-      без приведения единиц (килограммы и порции складываются как числа). Кнопка «Скачать Excel» отдаёт этот же отчёт файлом.
+      Строка — элемент номенклатуры: одинаковые названия объединены в одну строку. Количество — вес в кг
+      (упаковки и порции пересчитаны по весу фасовки), итог — сумма веса. Итоговая средняя цена — среднее
+      по строкам, как в исходной форме выгрузки. Кнопка «Скачать Excel» отдаёт этот же отчёт файлом.
     </p>
   } @else {
     <div class="kpis">

@@ -16,7 +16,7 @@
 import { pool } from '../db';
 import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report';
 
-export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months';
+export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months' | 'monthly';
 
 export interface SalesReportRow {
   /** Стабильный ключ строки (id фасовки / магазина / каталога / месяц). */
@@ -29,7 +29,10 @@ export interface SalesReportRow {
   icon: string;
   /** Единица количества у позиций; null — количество в упаковках. */
   unit: ReportUnit | null;
-  /** Количество в единицах позиции (только разрез «позиции»). */
+  /**
+   * Количество в единицах позиции (разрез «позиции») или вес в кг
+   * (месячная выгрузка — как в кассовом отчёте).
+   */
   qty: number | null;
   /** Количество упаковок. */
   packages: number;
@@ -38,7 +41,7 @@ export interface SalesReportRow {
   orders: number;
   /** Сколько разных позиций в строке. */
   positions: number;
-  /** Средняя цена за единицу позиции (только разрез «позиции»). */
+  /** Средняя цена за единицу позиции (в месячной выгрузке — за кг). */
   avgPrice: number | null;
   revenue: number;
   cost: number;
@@ -185,10 +188,26 @@ function previousPeriod(from: string, to: string): { from: string; to: string } 
   return { from: addDays(prevTo, -(days - 1)), to: prevTo };
 }
 
-/** Подпись позиции: рецептура и, если задано, размер фасовки. */
+/** Канонический вид названия: без регистра, «ё» и служебных знаков — для сравнения и склейки. */
+function canonName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/**
+ * Подпись позиции: рецептура и, если задано, размер фасовки.
+ * Если размер уже есть в названии рецептуры («Спаржа 250г» + «250 г»),
+ * второй раз его не повторяем — как в кассовой номенклатуре.
+ */
 function itemName(row: RawRow): string {
   const pack = row.packagingName.trim();
-  return pack && pack !== row.productName ? `${row.productName} · ${pack}` : row.productName;
+  const product = row.productName.trim();
+  if (!pack) return product;
+  const packKey = canonName(pack);
+  if (!packKey || canonName(product).includes(packKey)) return product;
+  return pack !== product ? `${product} · ${pack}` : product;
 }
 
 function accFor(row: RawRow, by: SalesReportGroup): Acc {
@@ -228,6 +247,19 @@ function accFor(row: RawRow, by: SalesReportGroup): Acc {
       ...base,
       key: `c${row.catalogId ?? 0}`,
       name: row.catalogName ?? 'Без каталога',
+      color: row.catalogColor ?? '',
+      icon: row.catalogIcon ?? '',
+    };
+  }
+  if (by === 'monthly') {
+    // Как в кассовом отчёте: одна строка на элемент номенклатуры, даже если
+    // у него несколько дублей-фасовок с одинаковым названием.
+    const name = itemName(row);
+    return {
+      ...base,
+      key: `n${canonName(name)}`,
+      name,
+      note: row.catalogName ?? 'Без каталога',
       color: row.catalogColor ?? '',
       icon: row.catalogIcon ?? '',
     };
@@ -298,22 +330,25 @@ export async function salesReport(options: {
     const lineWeight = row.dimension === 'count' ? 0 : Math.round(row.qty * row.qtyBase) / 1000;
     const costed = row.cost > 0;
 
-    // Ключ группы зависит от разреза: фасовка, магазин, каталог или месяц.
+    // Ключ группы зависит от разреза: фасовка, магазин, каталог, месяц
+    // или элемент номенклатуры (месячная выгрузка).
     const groupKey = by === 'items'
       ? `p${row.packagingId}`
       : by === 'stores'
         ? `s${row.storeId}`
         : by === 'catalogs'
           ? `c${row.catalogId ?? 0}`
-          : `m${row.month}`;
+          : by === 'monthly'
+            ? `n${canonName(itemName(row))}`
+            : `m${row.month}`;
     let acc = groups.get(groupKey);
     if (!acc) {
       acc = accFor(row, by);
-      if (by === 'items') acc.unit = unit;
+      if (by === 'items' || by === 'monthly') acc.unit = unit;
       groups.set(groupKey, acc);
     }
 
-    if (by === 'items') {
+    if (by === 'items' || by === 'monthly') {
       acc.qty += qty;
       if (!acc.unit) acc.unit = unit;
     }
@@ -383,19 +418,27 @@ export async function salesReport(options: {
   const out: SalesReportRow[] = [];
   for (const acc of groups.values()) {
     const profit = acc.costedRevenue > 0 ? round2(acc.costedRevenue - acc.cost) : null;
+    // Месячная выгрузка считает количество в килограммах, как кассовый отчёт;
+    // у штучной позиции без веса остаётся её собственная единица.
+    const monthly = by === 'monthly';
+    const qtyOut = monthly
+      ? round3(acc.weightKg > 0 ? acc.weightKg : acc.qty)
+      : by === 'items'
+        ? round3(acc.qty)
+        : null;
     out.push({
       key: acc.key,
       name: acc.name,
       note: acc.note,
       color: acc.color,
       icon: acc.icon,
-      unit: by === 'items' ? acc.unit : null,
-      qty: by === 'items' ? round3(acc.qty) : null,
+      unit: monthly ? (acc.weightKg > 0 ? 'kg' : acc.unit) : by === 'items' ? acc.unit : null,
+      qty: qtyOut,
       packages: acc.packages,
       weightKg: round3(acc.weightKg),
       orders: acc.orders.size,
       positions: acc.positions.size,
-      avgPrice: by === 'items' && acc.qty > 0 ? round2(acc.revenue / acc.qty) : null,
+      avgPrice: qtyOut != null && qtyOut > 0 ? round2(acc.revenue / qtyOut) : null,
       revenue: acc.revenue,
       cost: acc.cost,
       profit,

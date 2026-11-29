@@ -1334,8 +1334,8 @@ export interface PackageMovementRow {
 
 /** ---- Отчёты по продажам (отгрузкам) за период ---- */
 
-/** Разрез отчёта: позиции, магазины, каталоги или месяцы. */
-export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months';
+/** Разрез отчёта: позиции, магазины, каталоги, месяцы или месячная выгрузка по номенклатуре. */
+export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months' | 'monthly';
 
 /** Единица количества строки отчёта — как в Otpremnica. */
 export type SalesReportUnit = 'kg' | 'l' | 'kom' | 'porcija';
@@ -1348,7 +1348,7 @@ export interface SalesReportRow {
   color: string;
   icon: string;
   unit: SalesReportUnit | null;
-  /** Количество в единицах позиции (только разрез «позиции»). */
+  /** Количество в единицах позиции («позиции») или вес в кг («месячная выгрузка»). */
   qty: number | null;
   /** Количество упаковок. */
   packages: number;
@@ -1356,7 +1356,7 @@ export interface SalesReportRow {
   weightKg: number;
   orders: number;
   positions: number;
-  /** Средняя цена за единицу позиции (только разрез «позиции»). */
+  /** Средняя цена за единицу позиции (в месячной выгрузке — за кг). */
   avgPrice: number | null;
   revenue: number;
   cost: number;

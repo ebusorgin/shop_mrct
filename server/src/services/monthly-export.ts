@@ -32,6 +32,13 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/** Деньги в пояснениях: 1.337.037,00 — как в интерфейсе. */
+function fmtMoney(n: number): string {
+  const [int, frac] = Math.abs(n).toFixed(2).split('.');
+  const head = int.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${n < 0 ? '-' : ''}${head},${frac}`;
+}
+
 /** Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки. */
 function averagePrice(rows: SalesReportRow[]): number | null {
   let sum = 0;
@@ -90,7 +97,8 @@ function numberCell(
 
 export async function monthlyExportXlsx(options: MonthlyExportOptions): Promise<MonthlyExportFile> {
   const [report, currency] = await Promise.all([
-    salesReport({ ...options, by: 'items' }),
+    // Разрез «monthly»: элемент номенклатуры, количество в кг.
+    salesReport({ ...options, by: 'monthly' }),
     currencySettings(),
   ]);
   const money = currency.symbol;
@@ -144,6 +152,12 @@ export async function monthlyExportXlsx(options: MonthlyExportOptions): Promise<
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F4F7' } };
     cell.border = { top: BORDER, left: BORDER, bottom: BORDER, right: BORDER };
   });
+
+  // Подсказки к неочевидным колонкам прямо в шапке файла.
+  ws.getCell('B1').note = 'Скидки в CRM не хранятся — совпадает с фактической ценой.';
+  ws.getCell('D1').note = 'Вес в кг (1 л = 1 кг); у штучных без веса — штуки.';
+  ws.getCell('I1').note = 'Цены и себестоимость без PDV — прибыль уже без НДС.';
+  ws.getCell('J1').note = 'Готовая продукция не ведётся по складскому количеству.';
 
   for (const item of rows) {
     const row = ws.addRow([
@@ -224,18 +238,31 @@ export async function monthlyExportXlsx(options: MonthlyExportOptions): Promise<
     'Как считается месячная выгрузка',
     '',
     `• Период: ${dmy(options.from)} — ${dmy(options.to)}.`,
+    '• Строка — элемент номенклатуры: одинаковые названия объединены в одну строку.',
     '• Продажи — сохранённые заказы магазинов за даты доставки выбранного периода.',
+    '• Количество — вес отгруженной продукции в кг (объём 1 л = 1 кг); у штучной позиции без веса — штуки.',
+    '• Средняя цена — выручка ÷ количество, то есть цена за кг; итоговая — среднее по строкам, как в исходной форме.',
     '• Цены и себестоимость — текущие из фасовок; изменение цены пересчитывает и прошлые периоды.',
     '• Скидки в CRM не хранятся, поэтому средняя цена и выручка «без вычета скидок» совпадают с фактическими.',
     '• Цены и себестоимость в CRM указаны без PDV: валовая прибыль уже без НДС, колонка «Валовая прибыль без НДС» её повторяет.',
     '• Готовая продукция не ведётся по складскому количеству — во второй колонке «Количество» стоит «Без количественного учёта», как в исходной форме.',
-    '• Наценка = валовая прибыль ÷ себестоимость × 100. Позиции без себестоимости в прибыль не входят.',
-    '• Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки; количество — сумма по строкам, единицы строк не приводятся.',
+    '• Наценка = валовая прибыль ÷ себестоимость × 100. Позиции без себестоимости показаны прочерком в прибыли и не входят в итог прибыли и наценки.',
+    '• Итого количество — сумма веса по строкам.',
   ];
   for (const line of lines) {
     const row = notes.addRow([line]);
     row.getCell(1).alignment = { wrapText: true, vertical: 'top' };
     if (line === lines[0]) row.font = { bold: true, size: 13 };
+  }
+
+  const missing = rows.filter((row) => row.missingCost);
+  if (missing.length) {
+    notes.addRow([]);
+    const head = notes.addRow(['Позиции без себестоимости (в прибыль не входят)']);
+    head.font = { bold: true };
+    for (const row of missing) {
+      notes.addRow([`• ${row.name} — выручка ${fmtMoney(row.revenue)} ${money}`]);
+    }
   }
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());

@@ -16,7 +16,7 @@ import { salesReport, statisticsReport, type SalesReportGroup } from '../service
 
 export const reportsRouter = Router();
 
-const GROUPS: SalesReportGroup[] = ['items', 'stores', 'catalogs', 'months'];
+const GROUPS: SalesReportGroup[] = ['items', 'stores', 'catalogs', 'months', 'monthly'];
 /** Максимальная длина периода: защищаем сервер от случайного «весь архив» с лишними строками. */
 const MAX_RANGE_DAYS = 366 * 5;
 
@@ -47,7 +47,7 @@ function parseGroup(raw: unknown): SalesReportGroup {
   if (typeof raw === 'string' && (GROUPS as string[]).includes(raw)) {
     return raw as SalesReportGroup;
   }
-  throw new ApiError(400, 'by: ожидается items, stores, catalogs или months');
+  throw new ApiError(400, 'by: ожидается items, stores, catalogs, months или monthly');
 }
 
 /** Проверенный период и ограничение длины (общее для отчёта и статистики). */

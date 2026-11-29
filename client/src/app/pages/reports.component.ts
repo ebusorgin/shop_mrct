@@ -560,8 +560,8 @@ export class ReportsComponent {
       return;
     }
 
-    // Месячная выгрузка — тот же разрез по позициям, только в другой форме.
-    const by: SalesReportGroup = this.by() === 'monthly' ? 'items' : (this.by() as SalesReportGroup);
+    // Месячная выгрузка — свой разрез: элемент номенклатуры, количество в кг.
+    const by = this.by() as SalesReportGroup;
     this.api
       .salesReport$({ ...params, by, compare: true })
       .pipe(

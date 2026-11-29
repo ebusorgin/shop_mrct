@@ -1331,3 +1331,119 @@ export interface PackageMovementRow {
   userName: string | null;
   createdAt: string;
 }
+
+/** ---- Отчёты по продажам (отгрузкам) за период ---- */
+
+/** Разрез отчёта: позиции, магазины, каталоги или месяцы. */
+export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months';
+
+/** Единица количества строки отчёта — как в Otpremnica. */
+export type SalesReportUnit = 'kg' | 'l' | 'kom' | 'porcija';
+
+export interface SalesReportRow {
+  key: string;
+  name: string;
+  /** Вторая строка подписи: каталог у позиции, код у магазина. */
+  note: string;
+  color: string;
+  icon: string;
+  unit: SalesReportUnit | null;
+  /** Количество в единицах позиции (только разрез «позиции»). */
+  qty: number | null;
+  /** Количество упаковок. */
+  packages: number;
+  /** Вес строки в кг; штучные позиции без веса дают 0. */
+  weightKg: number;
+  orders: number;
+  positions: number;
+  /** Средняя цена за единицу позиции (только разрез «позиции»). */
+  avgPrice: number | null;
+  revenue: number;
+  cost: number;
+  /** Валовая прибыль только по позициям с заданной себестоимостью. */
+  profit: number | null;
+  markupPct: number | null;
+  sharePct: number;
+  /** В строке есть позиции без себестоимости. */
+  missingCost: boolean;
+}
+
+export interface SalesReportTotals {
+  revenue: number;
+  cost: number;
+  profit: number | null;
+  markupPct: number | null;
+  packages: number;
+  /** Общий вес отгруженной продукции в кг (объём 1 л = 1 кг). */
+  weightKg: number;
+  orders: number;
+  positions: number;
+  costedRevenue: number;
+  missingRevenue: number;
+  missingPositions: number;
+  /** Сколько разных фасовок с нулевой ценой (выручка по ним нулевая). */
+  missingPricePositions: number;
+}
+
+export interface SalesReport {
+  from: string;
+  to: string;
+  by: SalesReportGroup;
+  rows: SalesReportRow[];
+  totals: SalesReportTotals;
+  /** Проданные за период позиции без себестоимости и/или без цены. */
+  attention: SalesReportAttentionRow[];
+  /** Итоги такого же периода непосредственно перед текущим. */
+  previous?: {
+    from: string;
+    to: string;
+    totals: SalesReportTotals;
+  };
+}
+
+/** Производственные факты: ассортимент, потери в рецептурах, склад и дни отгрузок. */
+export interface ProductionFacts {
+  recipes: number;
+  recipesWithSku: number;
+  recipesWithoutSku: number;
+  skus: number;
+  skusNoPrice: number;
+  skusNoCost: number;
+  skusNoSales: number;
+  nodes: number;
+  lossNodes: number;
+  avgLossPct: number;
+  maxLossPct: number;
+  stockValue: number;
+  lowStock: number;
+  deliveryDays: number;
+}
+
+/** Сводная статистика за период: итоги, динамика и все разрезы одним ответом. */
+export interface StatisticsReport {
+  from: string;
+  to: string;
+  totals: SalesReportTotals;
+  previous: { from: string; to: string; totals: SalesReportTotals };
+  months: SalesReportRow[];
+  stores: SalesReportRow[];
+  catalogs: SalesReportRow[];
+  items: SalesReportRow[];
+  attention: SalesReportAttentionRow[];
+  production: ProductionFacts;
+}
+
+/** Позиция, которой не хватает цены или себестоимости (в рамках периода и фильтров). */
+export interface SalesReportAttentionRow {
+  packagingId: number;
+  name: string;
+  note: string;
+  unit: SalesReportUnit;
+  qty: number;
+  packages: number;
+  revenue: number;
+  price: number;
+  cost: number;
+  missingCost: boolean;
+  missingPrice: boolean;
+}

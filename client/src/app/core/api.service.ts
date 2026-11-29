@@ -309,6 +309,61 @@ export class ApiService {
     return this.http.put<{ ok: boolean }>(`${this.base}/orders/report/line`, { orderId, packagingId, qty });
   }
 
+  // ---- отчёты по продажам (отгрузкам) за период (офис) ----
+  /** Сводный отчёт за период в разрезе позиций, магазинов, каталогов или месяцев. */
+  salesReport$(params: {
+    from: string;
+    to: string;
+    by: M.SalesReportGroup;
+    storeId?: number | null;
+    catalogId?: number | null;
+    /** true — досчитать итоги такого же предыдущего периода. */
+    compare?: boolean;
+  }): Observable<M.SalesReport> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to).set('by', params.by);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    if (params.compare) hp = hp.set('compare', '1');
+    return this.http.get<M.SalesReport>(`${this.base}/reports/sales`, { params: hp });
+  }
+
+  /** Сводная статистика: итоги, сравнение с прошлым периодом и все разрезы. */
+  statisticsReport$(params: {
+    from: string;
+    to: string;
+    storeId?: number | null;
+    catalogId?: number | null;
+  }): Observable<M.StatisticsReport> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    return this.http.get<M.StatisticsReport>(`${this.base}/reports/statistics`, { params: hp });
+  }
+
+  /** Месячная выгрузка по номенклатуре в Excel — тот же расчёт, что «По позициям». */
+  monthlyExport$(params: {
+    from: string;
+    to: string;
+    storeId?: number | null;
+    catalogId?: number | null;
+  }): Observable<HttpResponse<Blob>> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    return this.http.get(`${this.base}/reports/monthly-export`, {
+      params: hp,
+      responseType: 'blob',
+      observe: 'response',
+    });
+  }
+
+  /** Исправить цену и/или себестоимость фасовок из отчёта (офис). */
+  fixSkuPrices$(
+    items: { packagingId: number; price?: number; costPrice?: number }[]
+  ): Observable<{ ok: boolean; updated: number }> {
+    return this.http.patch<{ ok: boolean; updated: number }>(`${this.base}/reports/skus`, { items });
+  }
+
   // ---- ручное списание склада по доставке (офис) ----
   /** Статус списаний на дату доставки. */
   deliveryWriteoffStatus$(date: string): Observable<{ date: string; records: M.DeliveryWriteoffRecord[] }> {

@@ -1,0 +1,238 @@
+/**
+ * Месячная выгрузка по номенклатуре — файл Excel в форме кассового отчёта:
+ * строка на проданную фасовку со средней ценой, количеством, выручкой,
+ * валовой прибылью, наценкой и долей в выручке; внизу — итог.
+ *
+ * Числа считает тот же salesReport({ by: 'items' }), что и вкладка
+ * «По позициям», поэтому экран и файл всегда совпадают. Скидок в CRM нет —
+ * колонки «без вычета скидок» повторяют фактические; цены и себестоимость
+ * хранятся без PDV, поэтому валовая прибыль уже без НДС.
+ */
+import ExcelJS from 'exceljs';
+import { salesReport, type SalesReportRow } from './sales-report';
+import { currencySettings } from './settings';
+
+const MONEY_FMT = '#,##0.00';
+const QTY_FMT = '#,##0.000';
+const PCT_FMT = '0.00';
+
+export interface MonthlyExportOptions {
+  from: string;
+  to: string;
+  storeId: number | null;
+  catalogId: number | null;
+}
+
+export interface MonthlyExportFile {
+  buffer: Buffer;
+  fileName: string;
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+/** Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки. */
+function averagePrice(rows: SalesReportRow[]): number | null {
+  let sum = 0;
+  let count = 0;
+  for (const row of rows) {
+    if (row.avgPrice == null) continue;
+    sum += row.avgPrice;
+    count += 1;
+  }
+  return count > 0 ? round2(sum / count) : null;
+}
+
+function quantityTotal(rows: SalesReportRow[]): number {
+  let sum = 0;
+  for (const row of rows) {
+    if (row.qty != null) sum += row.qty;
+  }
+  return Math.round((sum + Number.EPSILON) * 1000) / 1000;
+}
+
+/** Имя файла: за целый месяц — с YYYY-MM, иначе с обеими датами. */
+function fileNameFor(from: string, to: string): string {
+  const f = new Date(`${from}T00:00:00Z`);
+  const t = new Date(`${to}T00:00:00Z`);
+  const lastDay = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  const wholeMonth =
+    f.getUTCDate() === 1 &&
+    t.getUTCDate() === lastDay &&
+    f.getUTCFullYear() === t.getUTCFullYear() &&
+    f.getUTCMonth() === t.getUTCMonth();
+  return wholeMonth
+    ? `mesecna-vygruzka-${from.slice(0, 7)}.xlsx`
+    : `mesecna-vygruzka-${from}_${to}.xlsx`;
+}
+
+const BORDER = { style: 'thin' as const, color: { argb: 'FFD0D5DD' } };
+
+/** Числовая ячейка: значение, формат и выравнивание вправо; null — прочерк. */
+function numberCell(
+  ws: ExcelJS.Worksheet,
+  row: ExcelJS.Row,
+  column: number,
+  value: number | null,
+  format: string
+): void {
+  const cell = row.getCell(column);
+  if (value == null) {
+    cell.value = '—';
+    cell.alignment = { horizontal: 'right', vertical: 'top' };
+    return;
+  }
+  cell.value = value;
+  cell.numFmt = format;
+  cell.alignment = { horizontal: 'right', vertical: 'top' };
+}
+
+export async function monthlyExportXlsx(options: MonthlyExportOptions): Promise<MonthlyExportFile> {
+  const [report, currency] = await Promise.all([
+    salesReport({ ...options, by: 'items' }),
+    currencySettings(),
+  ]);
+  const money = currency.symbol;
+  const rows = report.rows;
+  const totals = report.totals;
+  const avgTotal = averagePrice(rows);
+  const qtyTotal = quantityTotal(rows);
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'MIX markt CRM';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('Выгрузка', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  const headers = [
+    'Элемент номенклатуры',
+    `Средняя цена без вычета скидок, ${money}`,
+    `Средняя цена, ${money}`,
+    'Количество',
+    `Выручка без вычета скидок, ${money}`,
+    `Выручка, ${money}`,
+    `Валовая прибыль, ${money}`,
+    'Наценка, %',
+    `Валовая прибыль без НДС, ${money}`,
+    'Количество',
+    '% от выручки',
+  ];
+  ws.addRow(headers);
+  ws.columns = [
+    { width: 46 },
+    { width: 17 },
+    { width: 15 },
+    { width: 12 },
+    { width: 17 },
+    { width: 15 },
+    { width: 16 },
+    { width: 11 },
+    { width: 17 },
+    { width: 19 },
+    { width: 12 },
+  ];
+  ws.autoFilter = 'A1:K1';
+
+  const head = ws.getRow(1);
+  head.height = 36;
+  head.font = { bold: true, size: 10 };
+  head.alignment = { wrapText: true, vertical: 'middle', horizontal: 'center' };
+  head.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F4F7' } };
+    cell.border = { top: BORDER, left: BORDER, bottom: BORDER, right: BORDER };
+  });
+
+  for (const item of rows) {
+    const row = ws.addRow([
+      item.name,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      'Без количественного учёта',
+      null,
+    ]);
+    row.getCell(1).alignment = { vertical: 'top', wrapText: false };
+    row.getCell(1).border = { bottom: BORDER };
+    // Колонки «без вычета скидок» дублируют фактические: скидок в CRM нет.
+    numberCell(ws, row, 2, item.avgPrice, MONEY_FMT);
+    numberCell(ws, row, 3, item.avgPrice, MONEY_FMT);
+    numberCell(ws, row, 4, item.qty, QTY_FMT);
+    numberCell(ws, row, 5, item.revenue, MONEY_FMT);
+    numberCell(ws, row, 6, item.revenue, MONEY_FMT);
+    numberCell(ws, row, 7, item.profit, MONEY_FMT);
+    numberCell(ws, row, 8, item.markupPct, PCT_FMT);
+    // Цены без PDV — валовая прибыль уже без НДС.
+    numberCell(ws, row, 9, item.profit, MONEY_FMT);
+    row.getCell(10).alignment = { vertical: 'top' };
+    row.getCell(10).border = { bottom: BORDER };
+    numberCell(ws, row, 11, item.sharePct, PCT_FMT);
+    for (let c = 2; c <= 11; c += 1) {
+      row.getCell(c).border = {
+        top: undefined,
+        left: undefined,
+        bottom: BORDER,
+        right: undefined,
+      };
+    }
+  }
+
+  const totalRow = ws.addRow([
+    'Итого:',
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    '',
+    null,
+  ]);
+  totalRow.font = { bold: true };
+  totalRow.getCell(1).border = { top: BORDER };
+  numberCell(ws, totalRow, 2, avgTotal, MONEY_FMT);
+  numberCell(ws, totalRow, 3, avgTotal, MONEY_FMT);
+  numberCell(ws, totalRow, 4, qtyTotal, QTY_FMT);
+  numberCell(ws, totalRow, 5, totals.revenue, MONEY_FMT);
+  numberCell(ws, totalRow, 6, totals.revenue, MONEY_FMT);
+  numberCell(ws, totalRow, 7, totals.profit, MONEY_FMT);
+  numberCell(ws, totalRow, 8, totals.markupPct, PCT_FMT);
+  numberCell(ws, totalRow, 9, totals.profit, MONEY_FMT);
+  numberCell(ws, totalRow, 11, 100, PCT_FMT);
+  for (let c = 1; c <= 11; c += 1) {
+    totalRow.getCell(c).border = { top: BORDER };
+    totalRow.getCell(c).font = { bold: true };
+  }
+
+  // Пояснения — отдельным листом, чтобы не мешать таблице и автофильтру.
+  const notes = wb.addWorksheet('Пояснения');
+  notes.columns = [{ width: 110 }];
+  const lines = [
+    'Как считается месячная выгрузка',
+    '',
+    '• Продажи — сохранённые заказы магазинов за даты доставки выбранного периода.',
+    '• Цены и себестоимость — текущие из фасовок; изменение цены пересчитывает и прошлые периоды.',
+    '• Скидки в CRM не хранятся, поэтому средняя цена и выручка «без вычета скидок» совпадают с фактическими.',
+    '• Цены и себестоимость в CRM указаны без PDV: валовая прибыль уже без НДС, колонка «Валовая прибыль без НДС» её повторяет.',
+    '• Готовая продукция не ведётся по складскому количеству — во второй колонке «Количество» стоит «Без количественного учёта», как в исходной форме.',
+    '• Наценка = валовая прибыль ÷ себестоимость × 100. Позиции без себестоимости в прибыль не входят.',
+    '• Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки; количество — сумма по строкам.',
+  ];
+  for (const line of lines) {
+    const row = notes.addRow([line]);
+    row.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    if (line === lines[0]) row.font = { bold: true, size: 13 };
+  }
+
+  const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+  return { buffer, fileName: fileNameFor(options.from, options.to) };
+}

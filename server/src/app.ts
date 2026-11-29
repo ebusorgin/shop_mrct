@@ -17,6 +17,7 @@ import { dashboardRouter } from './routes/dashboard';
 import { pointsRouter } from './routes/points';
 import { suppliersRouter } from './routes/suppliers';
 import { ordersRouter } from './routes/orders';
+import { reportsRouter } from './routes/reports';
 import { auditRouter } from './routes/audit';
 import { authRouter } from './routes/auth';
 import { storeRouter } from './routes/store';
@@ -71,6 +72,8 @@ export function createApp(): express.Express {
   app.use('/api/suppliers', requireOffice, suppliersRouter);
   // архив заказов магазинов по датам доставки
   app.use('/api/orders', requireOffice, ordersRouter);
+  // отчёты по продажам (отгрузкам) за период; себестоимость видит только офис
+  app.use('/api/reports', requireOffice, reportsRouter);
   // журнал действий: кто, что и когда сделал
   app.use('/api/audit', requireOffice, auditRouter);
   // настройки CRM (транспорт GPT и т.п.) — только администратор

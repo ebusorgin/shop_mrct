@@ -52,6 +52,12 @@ export const routes: Routes = [
             path: 'orders/report',
             loadComponent: () => import('./orders/report.component').then((m) => m.OrderReportComponent),
           },
+          // отчёты по продажам за период: позиции, магазины, каталоги, месяцы
+          { path: 'reports', pathMatch: 'full', redirectTo: 'reports/items' },
+          {
+            path: 'reports/:tab',
+            loadComponent: () => import('./pages/reports.component').then((m) => m.ReportsComponent),
+          },
           { path: 'suppliers', loadComponent: () => import('./pages/suppliers.component').then((m) => m.SuppliersComponent) },
           { path: 'points', loadComponent: () => import('./pages/points.component').then((m) => m.PointsComponent) },
           {

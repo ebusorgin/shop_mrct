@@ -1,0 +1,665 @@
+<div class="head">
+  <h1 class="page-title">Отчёты</h1>
+  <span class="badge gray">{{ periodLabel() }}</span>
+  @if (loading()) { <span class="badge amber">обновление…</span> }
+  <button type="button" class="hint" aria-label="Как считается отчёт"
+          hintTitle="Откуда цифры"
+          [appHint]="'Продажи считаются по сохранённым заказам магазинов за даты доставки. Цены и себестоимость — текущие из фасовок, поэтому изменение цены пересчитывает и прошлые месяцы. PDV в отчёте не начисляется — он добавляется сверху в Otpremnica.'">?</button>
+  <div class="head-actions">
+    <a class="btn" routerLink="/orders">Архив заказов</a>
+    <button type="button" class="btn primary" (click)="exportCsv()" [disabled]="loading() || !canExport() || exporting()">
+      @if (by() === 'monthly') {
+        {{ exporting() ? 'Формируем файл…' : '⬇ Скачать Excel' }}
+      } @else {
+        ⬇ Экспорт CSV
+      }
+    </button>
+  </div>
+</div>
+
+<div class="filters">
+  <div class="f-group">
+    <span class="f-label">Период</span>
+    <div class="seg" role="group" aria-label="Быстрый выбор периода">
+      <button type="button" [class.on]="preset() === 'month'" (click)="applyPreset('month')">Этот месяц</button>
+      <button type="button" [class.on]="preset() === 'prev'" (click)="applyPreset('prev')">Прошлый</button>
+      <button type="button" [class.on]="preset() === 'quarter'" (click)="applyPreset('quarter')">3 месяца</button>
+      <button type="button" [class.on]="preset() === 'year'" (click)="applyPreset('year')">Год</button>
+    </div>
+  </div>
+
+  <label class="f">
+    <span class="f-label">С даты</span>
+    <input type="date" [ngModel]="from()" (ngModelChange)="setFrom($event)" aria-label="Начало периода" />
+  </label>
+  <label class="f">
+    <span class="f-label">По дату</span>
+    <input type="date" [ngModel]="to()" (ngModelChange)="setTo($event)" aria-label="Конец периода" />
+  </label>
+
+  <label class="f">
+    <span class="f-label">Магазин</span>
+    <select [ngModel]="storeId() ?? ''" (ngModelChange)="setStore($event)" aria-label="Магазин">
+      <option value="">Все магазины</option>
+      @for (s of stores(); track s.id) {
+        @if (s.active) { <option [value]="s.id">{{ s.code }} · {{ s.name }}</option> }
+      }
+    </select>
+  </label>
+
+  <label class="f">
+    <span class="f-label">Каталог</span>
+    <select [ngModel]="catalogId() ?? ''" (ngModelChange)="setCatalog($event)" aria-label="Каталог">
+      <option value="">Все каталоги</option>
+      @for (c of catalogs(); track c.id) {
+        <option [value]="c.id">{{ c.icon ? c.icon + ' ' : '' }}{{ c.name }}</option>
+      }
+    </select>
+  </label>
+</div>
+
+<app-tab-strip [tabs]="tabs" [active]="by()" (pick)="go($event)" ariaLabel="Виды отчётов" />
+
+@if (err()) { <div class="err" role="alert">{{ err() }}</div> }
+
+@if (totals(); as t) {
+  @if (missingNote() || priceNote()) {
+    <div class="warn">
+      <div class="warn-notes">
+        @if (missingNote()) { <span>⚠ {{ missingNote() }}</span> }
+        @if (priceNote()) { <span>⚠ {{ priceNote() }}</span> }
+      </div>
+      <button type="button" class="btn sm primary" (click)="openFix()">Исправить</button>
+    </div>
+  }
+
+  @if (by() === 'statistics') {
+    @if (stats(); as s) {
+      <div class="kpis stat-kpis">
+        <div class="kpi">
+          <div class="v" [title]="money(t.revenue)">{{ moneyKpi(t.revenue) }}</div>
+          <div class="l">выручка</div>
+          <div [class]="'delta ' + deltaClass(revenueDelta())">{{ deltaText(revenueDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v" [title]="t.profit == null ? '' : money(t.profit)">{{ t.profit == null ? '—' : moneyKpi(t.profit) }}</div>
+          <div class="l">валовая прибыль</div>
+          <div [class]="'delta ' + deltaClass(profitDelta())">{{ deltaText(profitDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">{{ pct(t.markupPct) }}</div>
+          <div class="l">наценка</div>
+          <div [class]="'delta ' + deltaClass(markupDelta())">{{ deltaText(markupDelta(), 'п.п.') }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">{{ t.orders }}</div>
+          <div class="l">{{ ordersKpi() }}</div>
+          <div [class]="'delta ' + deltaClass(ordersDelta())">{{ deltaText(ordersDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">@if (avgCheck(); as avg) { {{ money(avg) }} } @else { — }</div>
+          <div class="l">средний чек</div>
+          <div [class]="'delta ' + deltaClass(avgCheckDelta())">{{ deltaText(avgCheckDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">{{ grouped(t.packages, 0) }}</div>
+          <div class="l">упаковок отгружено</div>
+          <div [class]="'delta ' + deltaClass(packagesDelta())">{{ deltaText(packagesDelta()) }}</div>
+        </div>
+      </div>
+      <p class="cmp-note">Сравнение с {{ previousLabel() }}</p>
+
+      <div class="panel chart-panel">
+        <div class="chart-head">
+          <h3>Динамика выручки и прибыли</h3>
+          <span class="legend"><i class="rev"></i>выручка <i class="prof"></i>прибыль</span>
+        </div>
+        @if (chartMonths().length) {
+          <div class="chart">
+            @for (m of chartMonths(); track m.key; let i = $index) {
+              <div class="col"
+                   [title]="monthTitle(m.key) + ' · выручка ' + money(m.revenue) + ' · прибыль ' + money(m.profit)">
+                <div class="bars">
+                  <i class="rev" [style.height.%]="statBar(m.revenue)"></i>
+                  <i class="prof" [style.height.%]="statBar(m.profit)"></i>
+                </div>
+                <span class="lab">{{ showChartLabel(i) ? shortMonth(m.key) : '' }}</span>
+              </div>
+            }
+          </div>
+        } @else {
+          <p class="muted">За выбранный период продаж нет.</p>
+        }
+      </div>
+
+      <div class="stats-grid">
+        <div class="panel">
+          <h3>Структура по каталогам</h3>
+          @for (c of s.catalogs; track c.key) {
+            <div class="hbar">
+              <div class="hb-head">
+                <span class="hb-name">@if (c.icon) {<span class="ico">{{ c.icon }}</span>}{{ c.name }}</span>
+                <b>{{ money(c.revenue) }}</b>
+              </div>
+              <div class="track"><i [style.width.%]="catalogBar(c)" [style.background]="c.color || null"></i></div>
+              <div class="hb-sub">{{ pct(c.sharePct) }} от выручки · прибыль {{ c.profit == null ? '—' : money(c.profit) }}</div>
+            </div>
+          } @empty {
+            <p class="muted">Нет данных за период.</p>
+          }
+        </div>
+
+        <div class="panel">
+          <h3>Топ-10 позиций</h3>
+          @for (it of topItems(); track it.key) {
+            <div class="hbar">
+              <div class="hb-head">
+                <span class="hb-name" [title]="it.name">{{ it.name }}</span>
+                <b>{{ money(it.revenue) }}</b>
+              </div>
+              <div class="track"><i [style.width.%]="topItemBar(it)"></i></div>
+              <div class="hb-sub">{{ it.note }} · {{ pct(it.sharePct) }} от выручки</div>
+            </div>
+          } @empty {
+            <p class="muted">Нет данных за период.</p>
+          }
+        </div>
+      </div>
+
+      <div class="panel scroll">
+        <div class="rep-head">
+          <h3>Магазины</h3>
+          <span class="muted">{{ s.stores.length }} {{ plural(s.stores.length, 'магазин', 'магазина', 'магазинов') }} · {{ periodLabel() }}</span>
+        </div>
+        <table class="tbl rep stat-table">
+          <thead>
+            <tr>
+              <th>Магазин</th>
+              <th class="num">Заказов</th>
+              <th class="num">Упаковок</th>
+              <th class="num">Выручка</th>
+              <th class="num">Валовая прибыль</th>
+              <th class="num">Наценка, %</th>
+              <th class="num">% от выручки</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (st of s.stores; track st.key) {
+              <tr>
+                <td><div class="rname"><span>{{ st.name }}</span></div></td>
+                <td class="num">{{ st.orders }}</td>
+                <td class="num">{{ st.packages }}</td>
+                <td class="num nw">{{ money(st.revenue) }}</td>
+                <td class="num nw" [class.neg]="st.profit != null && st.profit < 0">{{ st.profit == null ? '—' : money(st.profit) }}</td>
+                <td class="num nw">{{ pct(st.markupPct) }}</td>
+                <td class="num nw">{{ pct(st.sharePct) }}</td>
+              </tr>
+            } @empty {
+              <tr class="empty"><td colspan="7">За выбранный период заказов нет</td></tr>
+            }
+          </tbody>
+          <tfoot>
+            <tr>
+              <td>Итого</td>
+              <td class="num">{{ t.orders }}</td>
+              <td class="num">{{ grouped(t.packages, 0) }}</td>
+              <td class="num nw">{{ money(t.revenue) }}</td>
+              <td class="num nw" [class.neg]="t.profit != null && t.profit < 0">{{ t.profit == null ? '—' : money(t.profit) }}</td>
+              <td class="num nw">{{ pct(t.markupPct) }}</td>
+              <td class="num nw">100,00 %</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <p class="foot-note">
+        Сравнение — с прошлым календарным месяцем или годом для целых периодов, иначе с таким же по длине
+        отрезком перед выбранным. Динамика заполняет месяцы между первым и последним месяцем продаж;
+        цены и себестоимость берутся текущие из фасовок.
+      </p>
+    }
+  } @else if (by() === 'production') {
+    @if (stats(); as s) {
+      <div class="kpis">
+        <div class="kpi">
+          <div class="v">{{ weightText(weightKg()) }}</div>
+          <div class="l">выпуск, вес</div>
+          <div [class]="'delta ' + deltaClass(weightDelta())">{{ deltaText(weightDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v" [title]="money(t.cost)">{{ moneyKpi(t.cost) }}</div>
+          <div class="l">себестоимость выпуска</div>
+        </div>
+        <div class="kpi">
+          <div class="v" [title]="money(t.revenue)">{{ moneyKpi(t.revenue) }}</div>
+          <div class="l">выручка</div>
+          <div [class]="'delta ' + deltaClass(revenueDelta())">{{ deltaText(revenueDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v" [title]="t.profit == null ? '' : money(t.profit)">{{ t.profit == null ? '—' : moneyKpi(t.profit) }}</div>
+          <div class="l">валовая прибыль</div>
+          <div [class]="'delta ' + deltaClass(profitDelta())">{{ deltaText(profitDelta()) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">{{ pct(foodCostPct()) }}</div>
+          <div class="l">food cost — доля себестоимости</div>
+          <div [class]="'delta ' + deltaClass(foodCostDelta(), true)">{{ deltaText(foodCostDelta(), 'п.п.') }}</div>
+        </div>
+        <div class="kpi">
+          <div class="v">{{ pct(t.markupPct) }}</div>
+          <div class="l">наценка</div>
+          <div [class]="'delta ' + deltaClass(markupDelta())">{{ deltaText(markupDelta(), 'п.п.') }}</div>
+        </div>
+      </div>
+      <p class="cmp-note">Сравнение с {{ previousLabel() }}</p>
+
+      <div class="panel eff-strip">
+        <div class="eff-cell"><span>себестоимость за кг</span><b>{{ costPerKgText() }}</b></div>
+        <div class="eff-cell"><span>выручка за кг</span><b>{{ revenuePerKgText() }}</b></div>
+        <div class="eff-cell"><span>прибыль за кг</span><b>{{ profitPerKgText() }}</b></div>
+        <div class="eff-cell"><span>средний вес отгрузки</span><b>{{ weightPerDayText() }}</b></div>
+        <div class="eff-cell"><span>вес на заказ</span><b>{{ weightPerOrderText() }}</b></div>
+        <div class="eff-cell"><span>дней с отгрузками</span><b>{{ s.production.deliveryDays }}</b></div>
+      </div>
+
+      <div class="panel chart-panel">
+        <div class="chart-head">
+          <h3>Выпуск по месяцам</h3>
+          <span class="legend"><i class="rev"></i>вес, кг</span>
+        </div>
+        @if (chartMonths().length) {
+          <div class="chart">
+            @for (m of chartMonths(); track m.key; let i = $index) {
+              <div class="col"
+                   [title]="monthTitle(m.key) + ' · ' + weightText(m.weightKg) + ' · себестоимость ' + money(m.cost)">
+                <div class="bars"><i class="rev" [style.height.%]="weightBar(m.weightKg)"></i></div>
+                <span class="lab">{{ showChartLabel(i) ? shortMonth(m.key) : '' }}</span>
+              </div>
+            }
+          </div>
+        } @else {
+          <p class="muted">За выбранный период выпуска нет.</p>
+        }
+      </div>
+
+      <div class="stats-grid">
+        <div class="panel">
+          <h3>Экономика по каталогам</h3>
+          @for (c of s.catalogs; track c.key) {
+            <div class="eff-row">
+              <div class="hb-head">
+                <span class="hb-name">@if (c.icon) {<span class="ico">{{ c.icon }}</span>}{{ c.name }}</span>
+                <b>{{ money(c.revenue) }}</b>
+              </div>
+              <div class="track"><i [style.width.%]="catalogBar(c)" [style.background]="c.color || null"></i></div>
+              <div class="hb-sub">
+                food cost {{ foodCostText(c) }} · наценка {{ pct(c.markupPct) }} · прибыль {{ c.profit == null ? '—' : money(c.profit) }}
+              </div>
+            </div>
+          } @empty {
+            <p class="muted">Нет данных за период.</p>
+          }
+        </div>
+
+        <div class="panel">
+          <h3>Ассортимент и данные</h3>
+          <div class="facts">
+            <div><b>{{ s.production.recipes }}</b><span>рецептур</span></div>
+            <div><b>{{ s.production.recipesWithSku }}</b><span>с фасовкой</span></div>
+            <div><b>{{ s.production.recipesWithoutSku }}</b><span>без фасовки</span></div>
+            <div><b>{{ s.production.skus }}</b><span>фасовок</span></div>
+            <div><b>{{ s.production.skusNoSales }}</b><span>без продаж</span></div>
+            <div><b>{{ s.production.skusNoCost }}</b><span>без себестоимости</span></div>
+          </div>
+          <div class="eff-note">
+            Заявленные потери в рецептурах: <b>{{ pct(s.production.avgLossPct) }}</b> в среднем,
+            до {{ pct(s.production.maxLossPct) }} · {{ s.production.lossNodes }} из {{ s.production.nodes }} строк состава.
+          </div>
+          <div class="eff-note">
+            Склад сейчас: <b>{{ money(s.production.stockValue) }}</b> · ниже минимума: {{ s.production.lowStock }}
+            {{ plural(s.production.lowStock, 'позиция', 'позиции', 'позиций') }}.
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="panel">
+          <h3>Лидеры по прибыли</h3>
+          @for (it of topProfitItems(); track it.key) {
+            <div class="eff-row">
+              <div class="hb-head"><span class="hb-name" [title]="it.name">{{ it.name }}</span><b>{{ money(it.profit ?? 0) }}</b></div>
+              <div class="track"><i [style.width.%]="profitBar(it)"></i></div>
+              <div class="hb-sub">наценка {{ pct(it.markupPct) }} · food cost {{ foodCostText(it) }}</div>
+            </div>
+          } @empty {
+            <p class="muted">Нет позиций с рассчитанной прибылью.</p>
+          }
+        </div>
+
+        <div class="panel">
+          <h3>Аутсайдеры по наценке</h3>
+          @for (it of worstMarginItems(); track it.key) {
+            <div class="eff-row">
+              <div class="hb-head"><span class="hb-name" [title]="it.name">{{ it.name }}</span><b>{{ pct(it.markupPct) }}</b></div>
+              <div class="track"><i class="bad" [style.width.%]="marginBar(it)"></i></div>
+              <div class="hb-sub">выручка {{ money(it.revenue) }} · food cost {{ foodCostText(it) }}</div>
+            </div>
+          } @empty {
+            <p class="muted">Нет позиций с рассчитанной наценкой.</p>
+          }
+        </div>
+      </div>
+
+      <p class="foot-note">
+        Фактический выпуск партий и списания сырья в CRM не ведутся: выпуск — отгруженная продукция по заказам,
+        себестоимость — текущая из фасовок, потери — заявленные в рецептурах. Склад показан на текущий момент,
+        вес — по весовым позициям (объём 1 л = 1 кг).
+      </p>
+    }
+  } @else if (by() === 'monthly') {
+    <div class="panel scroll">
+      <div class="rep-head">
+        <h3>Месячная выгрузка</h3>
+        <span class="muted">{{ rowsLabel() }} · {{ periodLabel() }}</span>
+      </div>
+
+      <table class="tbl rep monthly">
+        <thead>
+          <tr>
+            <th>Элемент номенклатуры</th>
+            <th class="num">
+              Средняя цена без вычета скидок, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Что значит «без вычета скидок»"
+                      [appHint]="'Скидки в CRM не хранятся, поэтому средняя цена и выручка без вычета скидок совпадают с фактическими.'">?</button>
+            </th>
+            <th class="num">
+              Средняя цена, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Как считается средняя цена"
+                      [appHint]="'Выручка ÷ количество в единице позиции. Цена берётся текущая из фасовки.'">?</button>
+            </th>
+            <th class="num">
+              Количество
+              <button type="button" class="hint" aria-label="В каких единицах количество"
+                      [appHint]="'Количество в единице позиции: кг, л, шт или порции — как в отчёте-отгрузке (Otpremnica).'">?</button>
+            </th>
+            <th class="num">
+              Выручка без вычета скидок, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Выручка без скидок"
+                      [appHint]="'Скидки в CRM не хранятся — сумма совпадает с фактической выручкой.'">?</button>
+            </th>
+            <th class="num">
+              Выручка, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Как считается выручка"
+                      [appHint]="'Сумма по продажным ценам фасовок без PDV. PDV 20 % начисляется сверху в Otpremnica.'">?</button>
+            </th>
+            <th class="num">
+              Валовая прибыль, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Как считается прибыль"
+                      [appHint]="'Выручка минус себестоимость. Если себестоимость не задана, её выручка в прибыль не входит — строка помечается звёздочкой.'">?</button>
+            </th>
+            <th class="num">
+              Наценка, %
+              <button type="button" class="hint" aria-label="Как считается наценка"
+                      [appHint]="'Валовая прибыль ÷ себестоимость × 100.'">?</button>
+            </th>
+            <th class="num">
+              Валовая прибыль без НДС, {{ currencySymbol() }}
+              <button type="button" class="hint" aria-label="Почему совпадает с валовой прибылью"
+                      [appHint]="'Цены и себестоимость в CRM указаны без PDV, поэтому валовая прибыль уже без НДС — колонка повторяет прибыль.'">?</button>
+            </th>
+            <th class="num">
+              Количество
+              <button type="button" class="hint" aria-label="Что значит «без количественного учёта»"
+                      [appHint]="'Готовая продукция в CRM не ведётся по складскому количеству — как в исходной форме выгрузки.'">?</button>
+            </th>
+            <th class="num">
+              % от выручки
+              <button type="button" class="hint" aria-label="Доля в выручке"
+                      [appHint]="'Доля строки в общей выручке выбранного периода и фильтров.'">?</button>
+            </th>
+          </tr>
+        </thead>
+
+        <tbody>
+          @for (r of rows(); track r.key) {
+            <tr>
+              <td>
+                <div class="rname">
+                  @if (r.color && !r.icon) { <span class="dot" [style.background]="r.color"></span> }
+                  @if (r.icon) { <span class="ico">{{ r.icon }}</span> }
+                  <span>{{ label(r) }}</span>
+                </div>
+                <div class="rnote">{{ r.note }}@if (r.unit) { · {{ unitLabel(r.unit) }} }</div>
+              </td>
+              <td class="num nw">{{ monthlyNum(r.avgPrice) }}</td>
+              <td class="num nw">{{ monthlyNum(r.avgPrice) }}</td>
+              <td class="num nw">{{ grouped(r.qty ?? 0, 3) }}</td>
+              <td class="num nw">{{ monthlyNum(r.revenue) }}</td>
+              <td class="num nw">{{ monthlyNum(r.revenue) }}</td>
+              <td class="num nw" [class.neg]="r.profit != null && r.profit < 0">
+                {{ monthlyNum(r.profit) }}@if (r.missingCost && r.profit != null) {<span class="star" title="Часть позиций строки без себестоимости">*</span>}
+              </td>
+              <td class="num nw" [class.neg]="r.markupPct != null && r.markupPct < 0">{{ monthlyNum(r.markupPct) }}</td>
+              <td class="num nw">{{ monthlyNum(r.profit) }}</td>
+              <td class="noqty">Без количественного учёта</td>
+              <td class="num nw">{{ monthlyNum(r.sharePct) }}</td>
+            </tr>
+          } @empty {
+            <tr class="empty"><td colspan="11">За выбранный период заказов нет</td></tr>
+          }
+        </tbody>
+
+        @if (rows().length) {
+          <tfoot>
+            <tr>
+              <td>Итого:</td>
+              <td class="num nw">{{ monthlyNum(monthlyAvgPrice()) }}</td>
+              <td class="num nw">{{ monthlyNum(monthlyAvgPrice()) }}</td>
+              <td class="num nw">{{ grouped(monthlyQty(), 3) }}</td>
+              <td class="num nw">{{ monthlyNum(t.revenue) }}</td>
+              <td class="num nw">{{ monthlyNum(t.revenue) }}</td>
+              <td class="num nw" [class.neg]="t.profit != null && t.profit < 0">
+                {{ monthlyNum(t.profit) }}@if (t.missingPositions) {<span class="star" title="Есть позиции без себестоимости">*</span>}
+              </td>
+              <td class="num nw">{{ monthlyNum(t.markupPct) }}</td>
+              <td class="num nw">{{ monthlyNum(t.profit) }}</td>
+              <td></td>
+              <td class="num nw">{{ monthlyNum(100) }}</td>
+            </tr>
+          </tfoot>
+        }
+      </table>
+    </div>
+
+    <p class="foot-note">
+      Скидок в CRM нет — колонки «без вычета скидок» повторяют фактические. Цены и себестоимость указаны без PDV,
+      поэтому валовая прибыль уже без НДС. Готовая продукция не ведётся по складскому количеству.
+      Итоговая средняя цена — среднее по строкам, как в исходной форме выгрузки; количество — сумма по строкам.
+      Кнопка «Скачать Excel» отдаёт этот же отчёт файлом.
+    </p>
+  } @else {
+    <div class="kpis">
+      <div class="kpi">
+        <div class="v" [title]="money(t.revenue)">{{ moneyKpi(t.revenue) }}</div>
+        <div class="l">выручка за период</div>
+        <div [class]="'delta ' + deltaClass(revenueDelta())">{{ deltaText(revenueDelta()) }}</div>
+      </div>
+      <div class="kpi"><div class="v" [title]="money(t.cost)">{{ moneyKpi(t.cost) }}</div><div class="l">себестоимость</div></div>
+      <div class="kpi">
+        <div class="v" [title]="t.profit == null ? '' : money(t.profit)">{{ t.profit == null ? '—' : moneyKpi(t.profit) }}</div>
+        <div class="l">валовая прибыль@if (t.missingPositions) { <span class="sub"> · без {{ t.missingPositions }} поз.</span> }</div>
+        <div [class]="'delta ' + deltaClass(profitDelta())">{{ deltaText(profitDelta()) }}</div>
+      </div>
+      <div class="kpi">
+        <div class="v">{{ pct(t.markupPct) }}</div>
+        <div class="l">наценка к себестоимости</div>
+        <div [class]="'delta ' + deltaClass(markupDelta())">{{ deltaText(markupDelta(), 'п.п.') }}</div>
+      </div>
+      <div class="kpi">
+        <div class="v">{{ t.orders }}</div>
+        <div class="l">{{ ordersKpi() }}</div>
+        <div [class]="'delta ' + deltaClass(ordersDelta())">{{ deltaText(ordersDelta()) }}</div>
+      </div>
+      <div class="kpi">
+        <div class="v">@if (avgCheck(); as avg) { {{ money(avg) }} } @else { — }</div>
+        <div class="l">средний чек</div>
+        <div [class]="'delta ' + deltaClass(avgCheckDelta())">{{ deltaText(avgCheckDelta()) }}</div>
+      </div>
+    </div>
+    @if (previous()) { <p class="cmp-note">Сравнение с {{ previousLabel() }}</p> }
+
+  <div class="panel scroll">
+    <div class="rep-head">
+      <h3>{{ title() }}</h3>
+      <span class="muted">{{ rowsLabel() }} · {{ periodLabel() }}</span>
+    </div>
+
+    <table class="tbl rep">
+      <thead>
+        <tr>
+          <th class="sortable" (click)="sortBy('name')">
+            {{ nameHead() }} <span class="arrow">{{ arrow('name') }}</span>
+          </th>
+
+          @if (by() === 'items') {
+            <th class="num sortable" (click)="sortBy('avgPrice')">
+              Ср. цена <span class="arrow">{{ arrow('avgPrice') }}</span>
+              <button type="button" class="hint" aria-label="Как считается средняя цена"
+                      [appHint]="'Выручка ÷ количество в единице позиции. Цена берётся текущая из фасовки и не зависит от скидок.'">?</button>
+            </th>
+          }
+          @if (by() === 'stores' || by() === 'months') {
+            <th class="num sortable" (click)="sortBy('orders')">
+              Заказов <span class="arrow">{{ arrow('orders') }}</span>
+            </th>
+          }
+          @if (by() === 'catalogs') {
+            <th class="num sortable" (click)="sortBy('positions')">
+              Позиций <span class="arrow">{{ arrow('positions') }}</span>
+            </th>
+          }
+
+          @if (by() === 'items') {
+            <th class="num sortable" (click)="sortBy('qty')">
+              Кол-во <span class="arrow">{{ arrow('qty') }}</span>
+              <button type="button" class="hint" aria-label="В каких единицах количество"
+                      [appHint]="'Количество в единице позиции: кг, л, шт или порции — как в отчёте-отгрузке (Otpremnica).'">?</button>
+            </th>
+          } @else {
+            <th class="num sortable" (click)="sortBy('packages')">
+              Упаковок <span class="arrow">{{ arrow('packages') }}</span>
+            </th>
+          }
+
+          <th class="num sortable" (click)="sortBy('revenue')">
+            Выручка <span class="arrow">{{ arrow('revenue') }}</span>
+            <button type="button" class="hint" aria-label="Как считается выручка"
+                    [appHint]="'Сумма по продажным ценам фасовок без PDV. PDV 20 % начисляется сверху в отчёте-отгрузке.'">?</button>
+          </th>
+
+          <th class="num sortable" (click)="sortBy('cost')">
+            Себестоимость <span class="arrow">{{ arrow('cost') }}</span>
+            <button type="button" class="hint" aria-label="Откуда себестоимость"
+                    [appHint]="'Внутренняя себестоимость из фасовки (product_skus.cost_price), без PDV. Видна только офису; магазинам не показывается.'">?</button>
+          </th>
+
+          <th class="num sortable" (click)="sortBy('profit')">
+            Валовая прибыль <span class="arrow">{{ arrow('profit') }}</span>
+            <button type="button" class="hint" aria-label="Как считается прибыль"
+                    [appHint]="'Выручка минус себестоимость. Если у позиции себестоимость не задана, её выручка в прибыль не входит — строка помечается звёздочкой.'">?</button>
+          </th>
+
+          <th class="num sortable" (click)="sortBy('markupPct')">
+            Наценка, % <span class="arrow">{{ arrow('markupPct') }}</span>
+            <button type="button" class="hint" aria-label="Как считается наценка"
+                    [appHint]="'Валовая прибыль ÷ себестоимость × 100. При нулевой себестоимости наценка не считается.'">?</button>
+          </th>
+
+          <th class="num sortable" (click)="sortBy('sharePct')">
+            % от выручки <span class="arrow">{{ arrow('sharePct') }}</span>
+            <button type="button" class="hint" aria-label="Доля в выручке"
+                    [appHint]="'Доля строки в общей выручке выбранного периода и фильтров.'">?</button>
+          </th>
+        </tr>
+      </thead>
+
+      <tbody>
+        @for (r of rows(); track r.key) {
+          <tr>
+            <td>
+              <div class="rname">
+                @if (r.color && !r.icon) { <span class="dot" [style.background]="r.color"></span> }
+                @if (r.icon) { <span class="ico">{{ r.icon }}</span> }
+                <span>{{ label(r) }}</span>
+              </div>
+              @if (r.note) { <div class="rnote">{{ r.note }}</div> }
+            </td>
+
+            @if (by() === 'items') {
+              <td class="num nw">{{ r.avgPrice == null ? '—' : money(r.avgPrice) }}</td>
+            }
+            @if (by() === 'stores' || by() === 'months') { <td class="num">{{ r.orders }}</td> }
+            @if (by() === 'catalogs') { <td class="num">{{ r.positions }}</td> }
+
+            @if (by() === 'items') {
+              <td class="num nw">{{ qtyText(r) }}</td>
+            } @else {
+              <td class="num">{{ r.packages }}</td>
+            }
+
+            <td class="num nw">
+              {{ money(r.revenue) }}
+              @if (by() === 'months') {
+                <span class="bar"><i [style.width.%]="barWidth(r)"></i></span>
+              }
+            </td>
+            <td class="num nw">{{ r.cost === 0 && r.missingCost ? '—' : money(r.cost) }}@if (r.missingCost) {<span class="star" title="Есть позиции без себестоимости">*</span>}</td>
+            <td class="num nw" [class.neg]="r.profit != null && r.profit < 0">
+              {{ r.profit == null ? '—' : money(r.profit) }}@if (r.missingCost && r.profit != null) {<span class="star" title="Часть позиций строки без себестоимости">*</span>}
+            </td>
+            <td class="num nw" [class.neg]="r.markupPct != null && r.markupPct < 0">{{ pct(r.markupPct) }}</td>
+            <td class="num nw">{{ pct(r.sharePct) }}</td>
+          </tr>
+        } @empty {
+          <tr class="empty"><td colspan="8">За выбранный период заказов нет</td></tr>
+        }
+      </tbody>
+
+      @if (rows().length) {
+        <tfoot>
+          <tr>
+            <td>Итого</td>
+
+            @if (by() === 'items') { <td class="num">—</td> }
+            @if (by() === 'stores' || by() === 'months') { <td class="num">{{ t.orders }}</td> }
+            @if (by() === 'catalogs') { <td class="num">{{ t.positions }}</td> }
+
+            @if (by() === 'items') { <td class="num">—</td> } @else { <td class="num">{{ t.packages }}</td> }
+
+            <td class="num nw">{{ money(t.revenue) }}</td>
+            <td class="num nw">{{ t.cost === 0 && t.missingRevenue > 0 ? '—' : money(t.cost) }}@if (t.missingPositions) {<span class="star" title="Есть позиции без себестоимости">*</span>}</td>
+            <td class="num nw" [class.neg]="t.profit != null && t.profit < 0">{{ t.profit == null ? '—' : money(t.profit) }}</td>
+            <td class="num nw">{{ pct(t.markupPct) }}</td>
+            <td class="num nw">100,00 %</td>
+          </tr>
+        </tfoot>
+      }
+    </table>
+  </div>
+
+  <p class="foot-note">
+    Данные — сохранённые заказы магазинов за даты доставки. Цены и себестоимость берутся текущие из фасовок,
+    поэтому изменение цены пересчитывает и прошлые периоды. PDV в отчёте не начисляется — он добавляется сверху
+    в отчёте-отгрузке (Otpremnica).
+  </p>
+  }
+}
+
+@if (fixOpen() && attention().length) {
+  <app-sku-fix
+    [rows]="attention()"
+    [period]="periodLabel()"
+    (closed)="fixOpen.set(false)"
+    (saved)="onFixed()"
+  ></app-sku-fix>
+}

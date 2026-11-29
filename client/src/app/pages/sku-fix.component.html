@@ -1,0 +1,97 @@
+<app-modal [wide]="true" title="Исправить себестоимость и цены" (closed)="requestClose()">
+  <p class="lead">
+    Позиции за период {{ period }} с учётом фильтров — без себестоимости или без цены.
+    Значения сохраняются в фасовки рецептур и сразу пересчитывают отчёт — в том числе прошлые месяцы.
+  </p>
+
+  <div class="modes" role="group" aria-label="Форма ввода">
+    <button type="button" [class.on]="mode() === 'cost'" (click)="setMode('cost')">Себестоимость</button>
+    <button type="button" [class.on]="mode() === 'markup'" (click)="setMode('markup')">Наценка, %</button>
+    <button type="button" [class.on]="mode() === 'both'" (click)="setMode('both')">Цена и себестоимость</button>
+  </div>
+
+  <div class="bulk">
+    <label class="all">
+      <input type="checkbox" [checked]="allSelected()" (change)="toggleAll($event)" />
+      <span>Все</span>
+    </label>
+
+    @if (mode() === 'both') {
+      <label class="bf">Цена за ед.
+        <input type="number" min="0.01" step="0.01" [(ngModel)]="bulkPrice" />
+      </label>
+      <label class="bf">Себестоимость за ед.
+        <input type="number" min="0.01" step="0.01" [(ngModel)]="bulkCost" />
+      </label>
+    } @else {
+      <label class="bf">{{ mode() === 'markup' ? 'Наценка, %' : 'Себестоимость за ед.' }}
+        <input type="number" [attr.min]="mode() === 'markup' ? -99 : 0.01" step="0.01" [(ngModel)]="bulkValue" />
+      </label>
+    }
+
+    <button type="button" class="btn sm" (click)="applyBulk()">Применить к отмеченным</button>
+  </div>
+
+  @if (err()) { <div class="err" role="alert">{{ err() }}</div> }
+  @if (invalid(); as invalidMsg) { <div class="err" role="alert">{{ invalidMsg }}</div> }
+
+  <div class="items">
+    @for (r of list; track r.packagingId) {
+      <div class="fix-row" [class.off]="!r.selected">
+        <input class="sel" type="checkbox" [(ngModel)]="r.selected" [attr.aria-label]="'Выбрать ' + r.name" />
+
+        <div class="fx-name">
+          <b>{{ r.name }}</b>
+          <small>{{ r.note }} · продано {{ qtyText(r) }} · выручка {{ money(r.revenue) }}</small>
+          @if (r.missingPrice) {
+            <span class="tag">нет цены</span>
+            @if (mode() !== 'both') {
+              <button type="button" class="linkish" (click)="setMode('both')">задать</button>
+            }
+          }
+        </div>
+
+        @if (mode() === 'both') {
+          <label class="fx">Цена, {{ unitLabel(r.unit) }}
+            <input type="number" min="0.01" step="0.01" [(ngModel)]="r.priceDraft" />
+          </label>
+        } @else {
+          <div class="fx-static">Цена<b>{{ money(r.price) }}</b></div>
+        }
+
+        @if (mode() === 'markup') {
+          <label class="fx">Наценка, %
+            <input type="number" min="-99" step="0.01" [(ngModel)]="r.markupDraft"
+                   [disabled]="!((r.priceDraft ?? r.price) > 0)"
+                   [attr.title]="!((r.priceDraft ?? r.price) > 0) ? 'Сначала задайте цену в форме «Цена и себестоимость»' : null"
+                   (ngModelChange)="onMarkup(r)" />
+          </label>
+        } @else {
+          <label class="fx">Себестоимость, {{ unitLabel(r.unit) }}
+            <input type="number" min="0.01" step="0.01" [(ngModel)]="r.costDraft" />
+          </label>
+        }
+
+        <div class="fx-preview">
+          @if (preview(r); as p) {
+            <span>наценка {{ p.markup }}</span>
+            <span>прибыль {{ p.profit }}</span>
+          } @else {
+            <span class="muted">—</span>
+          }
+        </div>
+      </div>
+    }
+  </div>
+
+  <div modalFooter class="fix-foot">
+    <span class="muted">Изменено: {{ changedCount() }}</span>
+    <button type="button" class="link" (click)="goRecipes()">Все фасовки в рецептурах →</button>
+    <span class="grow"></span>
+    <button type="button" class="btn" (click)="requestClose()">Отмена</button>
+    <button type="button" class="btn primary" (click)="save()"
+            [disabled]="saving() || changedCount() === 0 || invalid() !== ''">
+      {{ saving() ? 'Сохраняем…' : 'Сохранить' }}
+    </button>
+  </div>
+</app-modal>

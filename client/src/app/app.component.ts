@@ -135,7 +135,10 @@ export class AppComponent {
   }
 
   navGroups: { titleKey: string; items: { path: string; qp?: Record<string, string>; icon: string; labelKey: string; admin?: boolean; also?: string[] }[] }[] = [
-    { titleKey: '', items: [{ path: '', icon: '📊', labelKey: 'nav.dashboard' }] },
+    { titleKey: '', items: [
+      { path: '', icon: '📊', labelKey: 'nav.dashboard' },
+      { path: 'reports', icon: '📈', labelKey: 'nav.reports' },
+    ] },
     {
       titleKey: 'nav.groupOperations',
       items: [{ path: 'waybills', icon: '📥', labelKey: 'nav.waybills' }],

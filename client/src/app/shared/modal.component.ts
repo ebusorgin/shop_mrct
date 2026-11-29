@@ -17,7 +17,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="modal-scrim" (click)="closed.emit()"></div>
-    <div class="modal" [class.tabbed]="tabs" role="dialog" aria-modal="true" tabindex="-1" (keydown.escape)="closed.emit()">
+    <div class="modal" [class.tabbed]="tabs" [class.wide]="wide" role="dialog" aria-modal="true" tabindex="-1" (keydown.escape)="closed.emit()">
       <div class="modal-head">
         <h3>{{ title }}</h3>
         <button type="button" class="modal-x" (click)="closed.emit()" aria-label="Закрыть">✕</button>
@@ -38,6 +38,8 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
       background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
       box-shadow: 0 12px 40px rgba(10, 18, 32, 0.28); outline: none;
     }
+    /* широкие таблицы и формы (отчёты, массовые правки) */
+    .modal.wide { width: min(960px, calc(100vw - 32px)); }
     .modal-head {
       display: flex; align-items: center; justify-content: space-between;
       padding: 14px 16px; border-bottom: 1px solid var(--border);
@@ -69,5 +71,7 @@ export class ModalComponent {
   @Input() title = '';
   /** Окно с вкладками: шапка без разделителя, под ней слот [modalTabs] на фоне сайта. */
   @Input() tabs = false;
+  /** Широкое окно для таблиц и массовых форм. */
+  @Input() wide = false;
   @Output() closed = new EventEmitter<void>();
 }

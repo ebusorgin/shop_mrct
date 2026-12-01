@@ -16,6 +16,7 @@ import {
 } from '../core/models';
 import { HintDirective } from '../shared/hint.directive';
 import { TabItem, TabStripComponent } from '../shared/tab-strip.component';
+import { ReportsChartsComponent } from './reports-charts.component';
 import { SkuFixComponent } from './sku-fix.component';
 
 type Preset = 'month' | 'prev' | 'quarter' | 'year' | 'custom';
@@ -34,9 +35,9 @@ type SortKey =
   | 'sharePct';
 
 const GROUPS: SalesReportGroup[] = ['items', 'stores', 'catalogs', 'months'];
-/** Вкладки раздела: четыре отчёта, сводная статистика, производство и месячная выгрузка. */
-type ReportTab = SalesReportGroup | 'statistics' | 'production' | 'monthly';
-const TABS: ReportTab[] = [...GROUPS, 'statistics', 'production', 'monthly'];
+/** Вкладки раздела: четыре разреза отчёта, статистика, производство, месячная выгрузка и графики. */
+type ReportTab = SalesReportGroup | 'statistics' | 'production' | 'monthly' | 'charts';
+const TABS: ReportTab[] = [...GROUPS, 'statistics', 'production', 'monthly', 'charts'];
 
 const MONTHS = [
   'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -158,7 +159,14 @@ function deltaPp(current: number | null, previous: number | null): number | null
 @Component({
   selector: 'app-reports',
   standalone: true,
-  imports: [FormsModule, RouterLink, TabStripComponent, HintDirective, SkuFixComponent],
+  imports: [
+    FormsModule,
+    RouterLink,
+    TabStripComponent,
+    HintDirective,
+    SkuFixComponent,
+    ReportsChartsComponent,
+  ],
   templateUrl: './reports.component.html',
   styleUrl: './reports.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -179,6 +187,7 @@ export class ReportsComponent {
     { id: 'statistics', label: 'Статистика', icon: '📈' },
     { id: 'production', label: 'Производство', icon: '🏭' },
     { id: 'monthly', label: 'Месячная выгрузка', icon: '📋' },
+    { id: 'charts', label: 'Графики', icon: '📊' },
   ];
 
   readonly by = signal<ReportTab>('items');
@@ -292,6 +301,8 @@ export class ReportsComponent {
         return 'Позиция';
       case 'monthly':
         return 'Элемент номенклатуры';
+      case 'charts':
+        return 'Период';
     }
   });
 
@@ -322,6 +333,8 @@ export class ReportsComponent {
         return 'Статистика производства';
       case 'monthly':
         return 'Месячная выгрузка';
+      case 'charts':
+        return 'Графики: продажи, себестоимость, склад и закупки';
     }
   });
 
@@ -493,8 +506,9 @@ export class ReportsComponent {
         void this.router.navigate(['/reports', tab], { replaceUrl: true });
         return;
       }
-      // «По месяцам», «Статистика» и «Производство» с периодом в один месяц показывают одну точку — раскрываем год.
-      if ((tab === 'months' || tab === 'statistics' || tab === 'production') && this.preset() === 'month' && !this.monthsExpanded) {
+      // «По месяцам», «Статистика», «Производство» и «Графики» с месяцем в качестве периода
+      // дают одну точку — раскрываем год.
+      if ((tab === 'months' || tab === 'statistics' || tab === 'production' || tab === 'charts') && this.preset() === 'month' && !this.monthsExpanded) {
         this.monthsExpanded = true;
         const range = yearRange();
         this.preset.set('year');
@@ -507,6 +521,13 @@ export class ReportsComponent {
       // Не показываем данные другого разреза, пока грузится новый.
       if (tab === 'statistics' || tab === 'production') this.data.set(null);
       else this.stats.set(null);
+      if (tab === 'charts') {
+        // У вкладок «Графики» свой запрос: там склад, закупки и списания, а не только продажи.
+        this.data.set(null);
+        this.stats.set(null);
+        this.loading.set(false);
+        return;
+      }
       this.load();
     });
 
@@ -521,6 +542,7 @@ export class ReportsComponent {
   }
 
   private load(): void {
+    if (this.by() === 'charts') return;
     const from = this.from();
     const to = this.to();
     if (!from || !to) return;

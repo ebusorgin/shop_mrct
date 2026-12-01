@@ -108,6 +108,7 @@ export interface SalesReportAttentionRow {
 interface RawRow {
   orderId: number;
   month: string;
+  date: string;
   storeId: number;
   storeCode: string;
   storeName: string;
@@ -115,6 +116,7 @@ interface RawRow {
   catalogName: string | null;
   catalogColor: string | null;
   catalogIcon: string | null;
+  productId: number;
   packagingId: number;
   productName: string;
   packagingName: string;
@@ -162,7 +164,7 @@ function addDays(value: string, delta: number): string {
  * Предыдущий период для сравнения: для целого месяца — прошлый календарный месяц,
  * для целого года — прошлый год, иначе такой же по длине отрезок перед текущим.
  */
-function previousPeriod(from: string, to: string): { from: string; to: string } {
+export function previousPeriod(from: string, to: string): { from: string; to: string } {
   const f = new Date(`${from}T00:00:00Z`);
   const t = new Date(`${to}T00:00:00Z`);
   const monthStart = f.getUTCDate() === 1;
@@ -189,7 +191,7 @@ function previousPeriod(from: string, to: string): { from: string; to: string } 
 }
 
 /** Канонический вид названия: без регистра, «ё» и служебных знаков — для сравнения и склейки. */
-function canonName(value: string): string {
+export function canonName(value: string): string {
   return value
     .toLowerCase()
     .replace(/ё/g, 'е')
@@ -210,7 +212,7 @@ function itemName(row: RawRow): string {
   return pack !== product ? `${product} · ${pack}` : product;
 }
 
-function accFor(row: RawRow, by: SalesReportGroup): Acc {
+function accFor(m: SalesMeasure, by: SalesReportGroup): Acc {
   const base = {
     note: '',
     color: '',
@@ -228,67 +230,102 @@ function accFor(row: RawRow, by: SalesReportGroup): Acc {
   if (by === 'items') {
     return {
       ...base,
-      key: `p${row.packagingId}`,
-      name: itemName(row),
-      note: row.catalogName ?? 'Без каталога',
-      color: row.catalogColor ?? '',
-      icon: row.catalogIcon ?? '',
+      key: `p${m.packagingId}`,
+      name: m.name,
+      note: m.catalogName,
+      color: m.catalogColor,
+      icon: m.catalogIcon,
     };
   }
   if (by === 'stores') {
     return {
       ...base,
-      key: `s${row.storeId}`,
-      name: row.storeName,
+      key: `s${m.storeId}`,
+      name: m.storeName,
     };
   }
   if (by === 'catalogs') {
     return {
       ...base,
-      key: `c${row.catalogId ?? 0}`,
-      name: row.catalogName ?? 'Без каталога',
-      color: row.catalogColor ?? '',
-      icon: row.catalogIcon ?? '',
+      key: `c${m.catalogId ?? 0}`,
+      name: m.catalogName,
+      color: m.catalogColor,
+      icon: m.catalogIcon,
     };
   }
   if (by === 'monthly') {
     // Как в кассовом отчёте: одна строка на элемент номенклатуры, даже если
     // у него несколько дублей-фасовок с одинаковым названием.
-    const name = itemName(row);
     return {
       ...base,
-      key: `n${canonName(name)}`,
-      name,
-      note: row.catalogName ?? 'Без каталога',
-      color: row.catalogColor ?? '',
-      icon: row.catalogIcon ?? '',
+      key: `n${canonName(m.name)}`,
+      name: m.name,
+      note: m.catalogName,
+      color: m.catalogColor,
+      icon: m.catalogIcon,
     };
   }
   return {
     ...base,
-    key: `m${row.month}`,
-    name: row.month,
+    key: `m${m.month}`,
+    name: m.month,
   };
 }
 
-export async function salesReport(options: {
+/** Строка заказа в измеренном виде: количество, деньги, вес — один раз на весь отчёт. */
+export interface SalesMeasure {
+  orderId: number;
+  /** Месяц доставки: YYYY-MM. */
+  month: string;
+  date: string;
+  storeId: number;
+  storeName: string;
+  catalogId: number | null;
+  catalogName: string;
+  catalogColor: string;
+  catalogIcon: string;
+  /** Рецептура (products.id), к которой привязана фасовка. */
+  productId: number;
+  packagingId: number;
+  /** Элемент номенклатуры (рецептура + размер фасовки). */
+  name: string;
+  /** Единица измерения количества: кг/л/шт/порц. */
+  unit: ReportUnit;
+  /** Количество в единице позиции (по той же reportQuantity, что и Otpremnica). */
+  qty: number;
+  /** Количество упаковок. */
+  packages: number;
+  /** Вес отгруженного в кг (объём 1 л = 1 кг); штучное без веса даёт 0. */
+  weightKg: number;
+  revenue: number;
+  cost: number;
+  /** У фасовки задана себестоимость (иначе прибыль по строке не считается). */
+  costed: boolean;
+  /** Текущие цена и себестоимость единицы фасовки. */
+  price: number;
+  costPrice: number;
+}
+
+/**
+ * Единая метрика продаж CRM: выборка строк заказов + измерение каждой строки.
+ * На ней держатся и разрезы отчётов (salesReport), и месячная выгрузка, и графики,
+ * чтобы одна и та же выручка или себестоимость не считалась по-разному в разных местах.
+ */
+export async function salesMeasures(options: {
   from: string;
   to: string;
-  by: SalesReportGroup;
   storeId: number | null;
   catalogId: number | null;
-  /** true — посчитать ещё и итоги такого же предыдущего периода. */
-  compare?: boolean;
-}): Promise<SalesReport> {
-  const { from, to, by, storeId, catalogId } = options;
-
+}): Promise<SalesMeasure[]> {
   const { rows } = await pool.query<RawRow>(
     `select o.id as "orderId",
             to_char(o.delivery_date, 'YYYY-MM') as month,
+            to_char(o.delivery_date, 'YYYY-MM-DD') as date,
             s.id as "storeId", s.code as "storeCode", s.name as "storeName",
             c.id as "catalogId", c.name as "catalogName",
             c.color as "catalogColor", c.icon as "catalogIcon",
             pk.id as "packagingId",
+            tc.id as "productId",
             tc.name as "productName", pk.name as "packagingName",
             u.dimension as dimension,
             pk.price_basis as "priceBasis",
@@ -306,8 +343,50 @@ export async function salesReport(options: {
       where o.delivery_date between $1::date and $2::date
         and ($3::int is null or o.store_id = $3)
         and ($4::int is null or tc.catalog_id = $4)`,
-    [from, to, storeId, catalogId]
+    [options.from, options.to, options.storeId, options.catalogId]
   );
+
+  return rows.map((row) => {
+    const { unit, qty } = reportQuantity(row.qty, row.qtyBase, row.priceBasis, row.dimension);
+    return {
+      orderId: row.orderId,
+      month: row.month,
+      date: row.date,
+      storeId: row.storeId,
+      storeName: row.storeName,
+      catalogId: row.catalogId,
+      catalogName: row.catalogName ?? 'Без каталога',
+      catalogColor: row.catalogColor ?? '',
+      catalogIcon: row.catalogIcon ?? '',
+      packagingId: row.packagingId,
+      productId: row.productId,
+      name: itemName(row),
+      unit,
+      qty,
+      packages: row.qty,
+      // Вес — по количеству упаковок и весу упаковки; объём считаем как 1 л = 1 кг.
+      weightKg: row.dimension === 'count' ? 0 : Math.round(row.qty * row.qtyBase) / 1000,
+      revenue: round2(qty * row.price),
+      cost: round2(qty * row.cost),
+      costed: row.cost > 0,
+      price: row.price,
+      costPrice: row.cost,
+    };
+  });
+}
+
+export async function salesReport(options: {
+  from: string;
+  to: string;
+  by: SalesReportGroup;
+  storeId: number | null;
+  catalogId: number | null;
+  /** true — посчитать ещё и итоги такого же предыдущего периода. */
+  compare?: boolean;
+}): Promise<SalesReport> {
+  const { from, to, by, storeId, catalogId } = options;
+
+  const measures = await salesMeasures({ from, to, storeId, catalogId });
 
   const groups = new Map<string, Acc>();
   const attention = new Map<number, SalesReportAttentionRow>();
@@ -322,81 +401,74 @@ export async function salesReport(options: {
   let packages = 0;
   let weightKg = 0;
 
-  for (const row of rows) {
-    const { unit, qty } = reportQuantity(row.qty, row.qtyBase, row.priceBasis, row.dimension);
-    const lineRevenue = round2(qty * row.price);
-    const lineCost = round2(qty * row.cost);
-    // Вес — по количеству упаковок и весу упаковки; объём считаем как 1 л = 1 кг.
-    const lineWeight = row.dimension === 'count' ? 0 : Math.round(row.qty * row.qtyBase) / 1000;
-    const costed = row.cost > 0;
-
+  for (const m of measures) {
     // Ключ группы зависит от разреза: фасовка, магазин, каталог, месяц
     // или элемент номенклатуры (месячная выгрузка).
     const groupKey = by === 'items'
-      ? `p${row.packagingId}`
+      ? `p${m.packagingId}`
       : by === 'stores'
-        ? `s${row.storeId}`
+        ? `s${m.storeId}`
         : by === 'catalogs'
-          ? `c${row.catalogId ?? 0}`
+          ? `c${m.catalogId ?? 0}`
           : by === 'monthly'
-            ? `n${canonName(itemName(row))}`
-            : `m${row.month}`;
+            ? `n${canonName(m.name)}`
+            : `m${m.month}`;
     let acc = groups.get(groupKey);
     if (!acc) {
-      acc = accFor(row, by);
-      if (by === 'items' || by === 'monthly') acc.unit = unit;
+      acc = accFor(m, by);
+      if (by === 'items' || by === 'monthly') acc.unit = m.unit;
       groups.set(groupKey, acc);
     }
 
     if (by === 'items' || by === 'monthly') {
-      acc.qty += qty;
-      if (!acc.unit) acc.unit = unit;
+      acc.qty += m.qty;
+      if (!acc.unit) acc.unit = m.unit;
     }
-    acc.packages += row.qty;
-    acc.weightKg += lineWeight;
-    acc.orders.add(row.orderId);
-    acc.positions.add(row.packagingId);
-    acc.revenue = round2(acc.revenue + lineRevenue);
-    acc.cost = round2(acc.cost + lineCost);
-    if (costed) acc.costedRevenue = round2(acc.costedRevenue + lineRevenue);
+    acc.packages += m.packages;
+    acc.weightKg += m.weightKg;
+    acc.orders.add(m.orderId);
+    acc.positions.add(m.packagingId);
+    acc.revenue = round2(acc.revenue + m.revenue);
+    acc.cost = round2(acc.cost + m.cost);
+    if (m.costed) acc.costedRevenue = round2(acc.costedRevenue + m.revenue);
 
-    orders.add(row.orderId);
-    positions.add(row.packagingId);
-    packages += row.qty;
-    weightKg += lineWeight;
-    revenue = round2(revenue + lineRevenue);
-    cost = round2(cost + lineCost);
-    if (costed) costedRevenue = round2(costedRevenue + lineRevenue);
+    orders.add(m.orderId);
+    positions.add(m.packagingId);
+    packages += m.packages;
+    weightKg += m.weightKg;
+    revenue = round2(revenue + m.revenue);
+    cost = round2(cost + m.cost);
+    if (m.costed) costedRevenue = round2(costedRevenue + m.revenue);
     else {
-      missingPositions.add(row.packagingId);
-      missingRevenue = round2(missingRevenue + lineRevenue);
+      missingPositions.add(m.packagingId);
+      missingRevenue = round2(missingRevenue + m.revenue);
     }
-    if (row.price <= 0) missingPricePositions.add(row.packagingId);
+    if (m.price <= 0) missingPricePositions.add(m.packagingId);
 
     // Позиции, которые нужно исправить: без цены и/или без себестоимости.
-    if (row.cost <= 0 || row.price <= 0) {
-      let fix = attention.get(row.packagingId);
+    if (m.costPrice <= 0 || m.price <= 0) {
+      let fix = attention.get(m.packagingId);
       if (!fix) {
         fix = {
-          packagingId: row.packagingId,
-          name: itemName(row),
-          note: row.catalogName ?? 'Без каталога',
-          unit,
+          packagingId: m.packagingId,
+          name: m.name,
+          note: m.catalogName,
+          unit: m.unit,
           qty: 0,
           packages: 0,
           revenue: 0,
-          price: row.price,
-          cost: row.cost,
-          missingCost: row.cost <= 0,
-          missingPrice: row.price <= 0,
+          price: m.price,
+          cost: m.costPrice,
+          missingCost: m.costPrice <= 0,
+          missingPrice: m.price <= 0,
         };
-        attention.set(row.packagingId, fix);
+        attention.set(m.packagingId, fix);
       }
-      fix.qty = round3(fix.qty + qty);
-      fix.packages += row.qty;
-      fix.revenue = round2(fix.revenue + lineRevenue);
-      fix.missingCost = fix.missingCost || row.cost <= 0;
-      fix.missingPrice = fix.missingPrice || row.price <= 0;
+      fix.qty = round3(fix.qty + m.qty);
+      fix.packages += m.packages;
+      fix.revenue = round2(fix.revenue + m.revenue);
+      fix.missingCost = fix.missingCost || m.costPrice <= 0;
+      fix.missingPrice = fix.missingPrice || m.price <= 0;
     }
   }
 

@@ -12,6 +12,8 @@ import { pool } from '../db';
 import { ApiError, wrap } from '../http';
 import { auditTx } from '../services/audit';
 import { monthlyExportXlsx } from '../services/monthly-export';
+import { chartsExportXlsx } from '../services/charts-export';
+import { chartsReport } from '../services/charts-report';
 import { salesReport, statisticsReport, type SalesReportGroup } from '../services/sales-report';
 
 export const reportsRouter = Router();
@@ -106,6 +108,50 @@ reportsRouter.get(
   wrap(async (req, res) => {
     const { from, to } = parsePeriod(req);
     const file = await monthlyExportXlsx({
+      from,
+      to,
+      storeId: parseId(req.query.storeId, 'storeId'),
+      catalogId: parseId(req.query.catalogId, 'catalogId'),
+    });
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.send(file.buffer);
+  })
+);
+
+/**
+ * GET /api/reports/charts?from=YYYY-MM-DD&to=YYYY-MM-DD&storeId=&catalogId=
+ * Данные для вкладки «Графики»: временные ряды продаж, структуры, ABC/XYZ,
+ * состав себестоимости, склад, закупки и списания. Офисный раздел — здесь есть
+ * себестоимость.
+ */
+reportsRouter.get(
+  '/charts',
+  wrap(async (req, res) => {
+    const { from, to } = parsePeriod(req);
+    res.json(
+      await chartsReport({
+        from,
+        to,
+        storeId: parseId(req.query.storeId, 'storeId'),
+        catalogId: parseId(req.query.catalogId, 'catalogId'),
+      })
+    );
+  })
+);
+
+/**
+ * GET /api/reports/charts-export?from=YYYY-MM-DD&to=YYYY-MM-DD&storeId=&catalogId=
+ * Те же числа, что на вкладке «Графики», листом на группу графиков + методика.
+ */
+reportsRouter.get(
+  '/charts-export',
+  wrap(async (req, res) => {
+    const { from, to } = parsePeriod(req);
+    const file = await chartsExportXlsx({
       from,
       to,
       storeId: parseId(req.query.storeId, 'storeId'),

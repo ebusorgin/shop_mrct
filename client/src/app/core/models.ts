@@ -1447,3 +1447,190 @@ export interface SalesReportAttentionRow {
   missingCost: boolean;
   missingPrice: boolean;
 }
+
+// ---- вкладка «Графики»: ряды, структуры, ABC/XYZ, склад, закупки, списания ----
+
+/** Шаг осевой: день (короткий период), неделя, месяц (длинный). */
+export type ChartGranularity = 'day' | 'week' | 'month';
+
+/** Одна точка временного ряда — все метрики посчитаны на сервере для этого периода. */
+export interface ChartPoint {
+  key: string;
+  label: string;
+  revenue: number;
+  cost: number;
+  profit: number | null;
+  /** Выручка позиций с себестоимостью — знаменатель для маржи. */
+  costedRevenue: number;
+  marginPct: number | null;
+  markupPct: number | null;
+  foodCostPct: number | null;
+  weightKg: number;
+  packages: number;
+  orders: number;
+  positions: number;
+  revenuePerKg: number | null;
+  costPerKg: number | null;
+  profitPerKg: number | null;
+  avgCheck: number | null;
+  deliveryDays: number;
+}
+
+/** Позиция номенклатуры с классами ABC/XYZ и рядом выручки по точкам. */
+export interface ChartItem {
+  key: string;
+  name: string;
+  catalog: string;
+  color: string;
+  icon: string;
+  unit: SalesReportUnit;
+  revenue: number;
+  cost: number;
+  profit: number | null;
+  marginPct: number | null;
+  markupPct: number | null;
+  sharePct: number;
+  weightKg: number;
+  packages: number;
+  orders: number;
+  /** Выручка по точкам осевой (тот же порядок, что points). */
+  values: number[];
+  /** Коэффициент вариации выручки, %; null — точек меньше двух. */
+  cv: number | null;
+  abcClass: 'A' | 'B' | 'C' | null;
+  xyzClass: 'X' | 'Y' | 'Z' | null;
+  trendPct: number | null;
+}
+
+export interface ChartClassSummary {
+  count: number;
+  revenue: number;
+  profit: number | null;
+  sharePct: number;
+}
+
+/** Ответ /api/reports/charts — готовые к рисованию ряды (офис). */
+export interface ChartsReport {
+  from: string;
+  to: string;
+  currency: string;
+  granularity: ChartGranularity;
+  points: ChartPoint[];
+  previous: { from: string; to: string; points: ChartPoint[] };
+  lastYear: { from: string; to: string; points: ChartPoint[] };
+  totals: ChartPoint;
+  previousTotals: ChartPoint;
+  lastYearTotals: ChartPoint;
+  catalogs: {
+    key: string;
+    name: string;
+    color: string;
+    icon: string;
+    revenue: number;
+    cost: number;
+    profit: number | null;
+    weightKg: number;
+    packages: number;
+    orders: number;
+    sharePct: number;
+    values: number[];
+    weights: number[];
+  }[];
+  stores: {
+    name: string;
+    revenue: number;
+    cost: number;
+    profit: number | null;
+    weightKg: number;
+    packages: number;
+    orders: number;
+    sharePct: number;
+    marginPct: number | null;
+    markupPct: number | null;
+    avgCheck: number | null;
+  }[];
+  items: ChartItem[];
+  abc: {
+    classes: Record<'A' | 'B' | 'C', ChartClassSummary>;
+    cumulative: { name: string; value: number; cumPct: number; cls: 'A' | 'B' | 'C' }[];
+  };
+  xyz: {
+    classes: Record<'X' | 'Y' | 'Z', ChartClassSummary>;
+    buckets: number;
+    classified: number;
+  };
+  matrix: { abc: 'A' | 'B' | 'C'; xyz: 'X' | 'Y' | 'Z'; count: number; revenue: number }[];
+  costBreakdown: {
+    name: string;
+    catalog: string;
+    soldKg: number;
+    packages: number;
+    revenue: number;
+    raw: number;
+    semi: number;
+    tare: number;
+    recipeCost: number;
+    bookCost: number;
+    diff: number;
+    diffPct: number | null;
+    shares: { raw: number; semi: number; tare: number };
+  }[];
+  costBreakdownNote: string;
+  costCoverage: { ingredients: number; priced: number };
+  stock: {
+    asOf: string;
+    total: number;
+    totalQty: number;
+    tracked: number;
+    byCategory: { name: string; value: number; qty: number; items: number; belowMin: number }[];
+    belowMin: { name: string; qty: number; min: number; unit: string; value: number }[];
+    aging: {
+      buckets: { label: string; value: number; qty: number; items: number }[];
+      byCategory: { name: string; values: number[] }[];
+      allocated: number;
+      total: number;
+    };
+    trend: {
+      key: string;
+      label: string;
+      opening: number;
+      receipts: number;
+      writeoffs: number;
+      closing: number;
+      openingQty: number;
+      qty: number;
+    }[];
+    turnover: {
+      key: string;
+      label: string;
+      cogs: number;
+      avgStock: number;
+      turns: number | null;
+      days: number | null;
+    }[];
+    movements: number;
+    firstMovement: string | null;
+  };
+  purchases: {
+    months: { key: string; label: string; net: number; docs: number; items: number }[];
+    total: number;
+    docs: number;
+    suppliers: { name: string; net: number; docs: number; items: number; sharePct: number }[];
+    categories: { name: string; net: number; docs: number; sharePct: number }[];
+    priceTrend: {
+      name: string;
+      unit: string;
+      category: string;
+      spend: number;
+      points: { key: string; label: string; price: number; qty: number; spend: number; docs: number }[];
+    }[];
+    periods: { key: string; label: string }[];
+  };
+  writeoffs: {
+    buckets: { key: string; label: string; cost: number; qty: number; docs: number }[];
+    reasons: { label: string; code: string; cost: number; qty: number; docs: number; sharePct: number }[];
+    total: number;
+  };
+  /** Графики техзадания, которые CRM сейчас не может построить, и почему. */
+  unavailable: { title: string; spec: string; reason: string }[];
+}

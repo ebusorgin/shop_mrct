@@ -7,13 +7,15 @@
           [appHint]="'Продажи считаются по сохранённым заказам магазинов за даты доставки. Цены и себестоимость — текущие из фасовок, поэтому изменение цены пересчитывает и прошлые месяцы. PDV в отчёте не начисляется — он добавляется сверху в Otpremnica.'">?</button>
   <div class="head-actions">
     <a class="btn" routerLink="/orders">Архив заказов</a>
-    <button type="button" class="btn primary" (click)="exportCsv()" [disabled]="loading() || !canExport() || exporting()">
-      @if (by() === 'monthly') {
-        {{ exporting() ? 'Формируем файл…' : '⬇ Скачать Excel' }}
-      } @else {
-        ⬇ Экспорт CSV
-      }
-    </button>
+    @if (by() !== 'charts') {
+      <button type="button" class="btn primary" (click)="exportCsv()" [disabled]="loading() || !canExport() || exporting()">
+        @if (by() === 'monthly') {
+          {{ exporting() ? 'Формируем файл…' : '⬇ Скачать Excel' }}
+        } @else {
+          ⬇ Экспорт CSV
+        }
+      </button>
+    }
   </div>
 </div>
 
@@ -61,6 +63,15 @@
 <app-tab-strip [tabs]="tabs" [active]="by()" (pick)="go($event)" ariaLabel="Виды отчётов" />
 
 @if (err()) { <div class="err" role="alert">{{ err() }}</div> }
+
+@if (by() === 'charts') {
+  <app-reports-charts
+    [from]="from()"
+    [to]="to()"
+    [storeId]="storeId()"
+    [catalogId]="catalogId()"
+  ></app-reports-charts>
+} @else {
 
 @if (totals(); as t) {
   @if (missingNote() || priceNote()) {
@@ -656,6 +667,8 @@
     в отчёте-отгрузке (Otpremnica).
   </p>
   }
+}
+
 }
 
 @if (fixOpen() && attention().length) {

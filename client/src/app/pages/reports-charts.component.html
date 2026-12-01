@@ -1,0 +1,593 @@
+<div class="wrap">
+  <div class="bar">
+    <div class="lead">
+      <b>{{ period() }}</b>
+      <span class="chip">шаг оси — {{ gran() || '—' }}</span>
+      @if (data(); as d) {
+        <span class="chip">сравнение: {{ prevPeriod() }}</span>
+        <span class="chip">год назад: {{ yearPeriod() }}</span>
+      }
+      <button
+        class="q"
+        type="button"
+        hintTitle="Общие правила"
+        [appHint]="rulesHint"
+      >?</button>
+    </div>
+    <div class="acts">
+      <button class="btn sm" type="button" (click)="downloadExcel()" [disabled]="exporting() || loading() || !data()">
+        {{ exporting() ? 'Готовим файл…' : 'Выгрузка графиков в Excel' }}
+      </button>
+    </div>
+  </div>
+
+  @if (err()) {
+    <p class="warn">{{ err() }}</p>
+  }
+
+  @if (loading() && !data()) {
+    <p class="load">Считаем графики по складу, закупкам и заказам…</p>
+  }
+
+  @if (data(); as d) {
+    <div class="kpis">
+      @for (k of kpis(); track k.label) {
+        <div class="kpi">
+          <span class="lab">
+            {{ k.label }}
+            <button class="q" type="button" [appHint]="k.hint" [hintTitle]="k.label">?</button>
+          </span>
+          <b>{{ k.value }}</b>
+          @if (k.delta) {
+            <span class="delta" [class.up]="k.tone === 'up'" [class.down]="k.tone === 'down'">{{ k.delta }}</span>
+          }
+          @if (k.sub) {
+            <span class="ksb">{{ k.sub }}</span>
+          }
+        </div>
+      }
+    </div>
+
+    @if (uncostedShare() != null) {
+      <p class="strip">
+        У {{ grouped(uncostedShare()!, 1) }} % выручки периода нет себестоимости — графики прибыли и маржи
+        считаются только по позициям с заданной себестоимостью, а не по всей выручке.
+        <a routerLink="/reports/items">Проверить позиции без себестоимости</a>
+      </p>
+    }
+
+    <section>
+      <h3>Финансы</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="Выручка, себестоимость и валовая прибыль"
+          [sub]="d.currency + ' за точку оси (' + gran() + '). Пунктир — выручка предыдущего периода и год назад.'"
+          file="dinamika-deneg"
+          [frame]="moneyChart()"
+          hint="Столбцы: выручка = Σ (упаковки × цена фасовки) заказов с датой доставки в бакете; себестоимость = Σ (упаковки × себестоимость фасовки) по позициям с себестоимостью; валовая прибыль = выручка учтённых позиций − себестоимость. Линии — те же суммы за предыдущий период той же длины и за аналогичный период прошлого года, выровненные по номеру бакета."
+          note="Цены и себестоимость берутся текущие из фасовок: изменение цены пересчитывает и прошлые периоды."
+        >
+          @if (moneyChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Сравнение периодов"
+          sub="Выручка бакета: текущий период, предыдущий и год назад"
+          file="sravnenie-periodov"
+          [ready]="compareRows().length > 0"
+          empty="Нет продаж за период — сравнивать не с чем."
+          hint="Столбцы — выручка одного и того же бакета оси (того же числа дней) в трёх окнах: текущем, предыдущем такой же длины и за аналогичный период прошлого года. Прочерк — в этом окне бакета не было (например, магазин открылся позже), ноль — бакет был, но продаж в нём нет."
+        >
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th>{{ gran() }}</th>
+                <th class="num">период</th>
+                <th class="num">{{ prevPeriod() }}</th>
+                <th class="num">{{ yearPeriod() }}</th>
+                <th class="num">прибыль</th>
+                <th class="num">маржа</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (r of compareRows(); track r.label) {
+                <tr>
+                  <td>{{ r.label }}</td>
+                  <td class="num">{{ money(r.revenue) }}</td>
+                  <td class="num">{{ r.prev == null ? '—' : money(r.prev) }}</td>
+                  <td class="num">{{ r.year == null ? '—' : money(r.year) }}</td>
+                  <td class="num">{{ r.profit == null ? '—' : money(r.profit) }}</td>
+                  <td class="num">{{ r.margin == null ? '—' : pct(r.margin) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </app-chart-card>
+
+        <app-chart-card
+          title="Маржа, наценка и food cost"
+          sub="Проценты по каждому бакету оси"
+          file="marzha-nacenka"
+          [frame]="marginChart()"
+          hint="Маржа = валовая прибыль ÷ выручка позиций с себестоимостью × 100. Наценка = валовая прибыль ÷ себестоимость × 100. Food cost = себестоимость ÷ выручка × 100. Бакет без проданных позиций с себестоимостью не имеет значения — точка не рисуется."
+          [note]="uncostedShare() != null
+            ? money(d.totals.revenue - d.totals.costedRevenue) + ' выручки периода приходится на позиции без себестоимости — они в проценты не входят.'
+            : ''"
+          [noteWarn]="uncostedShare() != null"
+        >
+          @if (marginChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Объём отгрузок"
+          sub="Килограммы и упаковки (столбцы), число заказов (линия, правая шкала)"
+          file="obem-otgruzok"
+          [frame]="volumeChart()"
+          hint="Кг = Σ qty_base проданных упаковок, 1 л считается как 1 кг; штучные позиции без веса в кг не входят. Упаковки = Σ количества фасовок. Заказы = уникальные заказы магазина с датой доставки в бакете."
+        >
+          @if (volumeChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Цена, себестоимость и прибыль на килограмм"
+          sub="Дин. за кг — средняя за бакет"
+          file="cenа-za-kg"
+          [frame]="unitChart()"
+          hint="Цена за кг = выручка бакета ÷ отгруженные кг. Себестоимость за кг = себестоимость учтённых позиций ÷ их вес. Прибыль за кг = разница. Позиции без веса (штучные) в знаменатель не входят."
+        >
+          @if (unitChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Средний чек и глубина заказа"
+          sub="Дин. на заказ (левая шкала) и позиций в заказе (правая)"
+          file="sredniy-chek"
+          [frame]="checkChart()"
+          hint="Средний чек = выручка бакета ÷ число заказов. Позиций в заказе = строк фасовок ÷ число заказов. Заказ без позиций с ценой в выручку не попадает."
+        >
+          @if (checkChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Структура продаж</h3>
+      <div class="grid">
+        <app-chart-card
+          title="Доля каталогов в выручке"
+          sub="Кольцо — структура, список — выручка, прибыль и маржа"
+          file="struktura-katalogov"
+          [ready]="!!catalogDonut()?.slices?.length"
+          empty="За период не продано ни одной позиции — структуру каталогов построить нельзя."
+          hint="Доля = выручка каталога ÷ общая выручка периода × 100. Маржа = валовая прибыль ÷ выручка каталога × 100; каталог без себестоимости показан прочерком."
+        >
+          @if (catalogDonut(); as g) {
+            <app-donut-chart [slices]="g.slices" centerLabel="выручка" [centerValue]="money(g.total)" />
+            <app-rank-list class="under" [rows]="catalogRows()" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Sales mix по периодам"
+          sub="Доля каждого каталога в выручке бакета, %"
+          file="sales-mix"
+          [frame]="mixChart()"
+          hint="Для каждого бакета оси: выручка каталога ÷ выручка всех каталогов в этом бакете × 100. Бакет без продаж остаётся пустым."
+        >
+          @if (mixChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Магазины"
+          sub="Выручка магазина за период"
+          file="magaziny"
+          [ready]="d.stores.length > 0"
+          empty="За период нет ни одного сохранённого заказа — сравнить магазины нельзя."
+          hint="Выручка = Σ (упаковки × цена фасовки) заказов магазина с датой доставки в периоде. Наценка = валовая прибыль ÷ себестоимость × 100 по позициям с себестоимостью."
+        >
+          <app-rank-list [rows]="storeRows()" empty="Нет заказов за период" />
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Позиции: ABC, XYZ и портфель</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="ABC-анализ: кривая Парето"
+          sub="Позиции отсортированы по выручке; линия — накопительная доля (правая шкала)"
+          file="abc-pareto"
+          [frame]="paretoChart()"
+          hint="Позиции выстроены по убыванию выручки. Класс A — первые позиции, дающие до 80 % выручки, B — до 95 %, C — остальные. Накопительная доля = Σ выручки до позиции ÷ общая выручка × 100. Позиции берутся по названию элемента номенклатуры."
+          [note]="xyzNote()"
+          [noteWarn]="!!xyzNote()"
+        >
+          @if (paretoChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="За период нет проданных позиций" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Классы ABC"
+          sub="Число позиций, их выручка и доля в выручке"
+          file="abc-klassy"
+          [ready]="d.items.length > 0"
+          empty="Нет проданных позиций за период."
+          hint="Пороги по накопительной выручке: A ≤ 80 %, B ≤ 95 %, C — остальные."
+        >
+          <app-rank-list [rows]="abcRows()" empty="Нет проданных позиций" />
+        </app-chart-card>
+
+        <app-chart-card
+          title="Классы XYZ (стабильность спроса)"
+          sub="Коэффициент вариации выручки по бакетам оси"
+          file="xyz-klassy"
+          [ready]="d.items.length > 0"
+          empty="Нет проданных позиций за период."
+          hint="CV = стандартное отклонение выручки по бакетам ÷ средняя выручка × 100, считаются только бакеты с продажами. X — CV ≤ 25 %, Y — до 50 %, Z — больше. Нужно минимум два бакета с продажами."
+          [note]="xyzNote() || 'XYZ посчитан для всех проданных позиций с двумя и более периодами продаж (' + d.xyz.buckets + ' бакетов оси).'"
+          [noteWarn]="!!xyzNote()"
+        >
+          <app-rank-list [rows]="xyzRows()" empty="Нет проданных позиций" />
+        </app-chart-card>
+
+        <app-chart-card
+          title="Матрица ABC × XYZ"
+          sub="Сколько позиций и какая выручка в каждой клетке"
+          file="matrica-abc-xyz"
+          [ready]="d.items.length > 0"
+          empty="Нет проданных позиций за период."
+          hint="Пересечение класса выручки (ABC) и класса стабильности (XYZ). Позиция без класса XYZ попадает только в строку ABC."
+        >
+          <table class="matrix">
+            <tr>
+              <th></th>
+              <th>X · стабильный</th>
+              <th>Y · умеренный</th>
+              <th>Z · неровный</th>
+            </tr>
+            @for (row of matrixGrid(); track row.abc) {
+              <tr>
+                <th>{{ row.abc }}</th>
+                @for (cell of row.cells; track cell.xyz) {
+                  <td [class.dim]="!cell.count">
+                    @if (cell.count) {
+                      <b>{{ cell.count }}</b>
+                      <span>{{ money(cell.revenue) }}</span>
+                    } @else {
+                      <span class="dimv">—</span>
+                    }
+                  </td>
+                }
+              </tr>
+            }
+          </table>
+        </app-chart-card>
+
+        <app-chart-card
+          class="wide"
+          title="Портфель позиций"
+          sub="X — выручка, Y — наценка %, размер круга — отгруженные кг"
+          file="portfel"
+          [ready]="!!portfolioChart()?.frame?.hasData"
+          empty="Нет позиций, у которых одновременно есть выручка и себестоимость, — строить нечего."
+          hint="Наценка = валовая прибыль ÷ себестоимость × 100. Позиции без себестоимости на графике нет: их наценка неизвестна. Радиус круга пропорционален корню из отгруженных килограммов."
+          [note]="portfolioChart() && portfolioChart()!.skipped > 0 ? 'Не показаны ' + portfolioChart()!.skipped + ' позиц. без себестоимости.' : ''"
+          [noteWarn]="!!(portfolioChart() && portfolioChart()!.skipped > 0)"
+        >
+          @if (portfolioChart(); as p) {
+            <svg [attr.viewBox]="'0 0 ' + p.frame.w + ' ' + p.frame.h" role="img" aria-label="Портфель позиций">
+              @for (t of p.frame.yTicks; track $index) {
+                <line [attr.x1]="p.frame.x0" [attr.x2]="p.frame.x1" [attr.y1]="t.y" [attr.y2]="t.y" stroke="#eaeef4" />
+                <text [attr.x]="p.frame.x0 - 8" [attr.y]="t.y + 3.5" text-anchor="end" font-size="10" fill="#8b95a7">{{ t.text }}</text>
+              }
+              @for (t of p.frame.xTicks; track $index) {
+                <text [attr.x]="t.x" [attr.y]="p.frame.h - 12" text-anchor="middle" font-size="10" fill="#8b95a7">{{ t.text }}</text>
+              }
+              <line [attr.x1]="p.frame.midX" [attr.x2]="p.frame.midX" [attr.y1]="p.frame.y0" [attr.y2]="p.frame.y1" stroke="#d5e2ef" stroke-dasharray="4 4" />
+              <line [attr.x1]="p.frame.x0" [attr.x2]="p.frame.x1" [attr.y1]="p.frame.midY" [attr.y2]="p.frame.midY" stroke="#d5e2ef" stroke-dasharray="4 4" />
+              @for (dot of p.frame.dots; track $index) {
+                <circle [attr.cx]="dot.cx" [attr.cy]="dot.cy" [attr.r]="dot.r" [attr.fill]="dot.fill" fill-opacity="0.5" [attr.stroke]="dot.fill"><title>{{ dot.title }}</title></circle>
+              }
+              <text [attr.x]="p.frame.x1" [attr.y]="p.frame.y1 + 24" text-anchor="end" font-size="10" fill="#5b6b7d">выручка →</text>
+              <text [attr.x]="p.frame.x0" [attr.y]="p.frame.y0 + 4" font-size="10" fill="#5b6b7d">наценка, % ↑</text>
+            </svg>
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Больше всех дают прибыли"
+          sub="Топ-10 позиций по валовой прибыли"
+          file="top-pribyl"
+          [ready]="topProfitRows().length > 0"
+          empty="Ни у одной проданной позиции нет себестоимости — прибыль не считается."
+          hint="Позиции сгруппированы по названию элемента номенклатуры. Прибыль = выручка − себестоимость по позициям с заданной себестоимостью."
+        >
+          <app-rank-list [rows]="topProfitRows()" empty="Нет позиций с себестоимостью" />
+        </app-chart-card>
+
+        <app-chart-card
+          title="Минимальная наценка"
+          sub="8 позиций с худшей наценкой"
+          file="min-nacenka"
+          [ready]="worstMarginRows().length > 0"
+          empty="Нет позиций с известной себестоимостью."
+          hint="Наценка = валовая прибыль ÷ себестоимость × 100. Красным — позиции, где продажная цена ниже себестоимости."
+        >
+          <app-rank-list [rows]="worstMarginRows()" empty="Нет позиций с себестоимостью" />
+        </app-chart-card>
+
+        <app-chart-card
+          title="Самые сильные отклонения спроса"
+          sub="Конец периода против начала, %"
+          file="trendy-sprosa"
+          [ready]="trendRows().length > 0"
+          empty="Меньше двух бакетов продаж — тренд не считается."
+          hint="Сравнивается средняя выручка на бакет в последней трети периода с первой третью. Позиции с одной продажей остаются без оценки."
+        >
+          <app-rank-list [rows]="trendRows()" empty="Недостаточно периодов с продажами" />
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Себестоимость по составу рецептуры</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="Из чего складывается себестоимость проданного"
+          sub="Столпы — сырьё, полуфабрикаты и тара по составу; пунктир — себестоимость, учтённая в фасовке"
+          file="sostav-sebestoimosti"
+          [frame]="costStackChart()"
+          empty="Для проданных позиций нет раскрытых рецептур — состав себестоимости построить не из чего."
+          hint="Состав берётся из recipe (product_nodes): расход на единицу = qty ÷ (1 − потери/100) ÷ выход на порцию, затем × средневзвешенная цена склада. Вложенные полуфабрикаты раскрываются рекурсивно. Тара — средняя стоимость упаковок из product_sku_packages. Труд, аренда и прочие накладные расходы в CRM не ведутся, поэтому полной себестоимости здесь нет."
+          [note]="coverageNote() + ' ' + d.costBreakdownNote"
+          [noteWarn]="d.costCoverage.priced < d.costCoverage.ingredients"
+        >
+          @if (costStackChart(); as f) {
+            <app-svg-chart [frame]="f" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Где учтённая себестоимость расходится с составом"
+          sub="Отклонение фасовки от состава, % от себестоимости по составу"
+          file="rashozhdeniya-sebestoimosti"
+          [ready]="costDiffRows().length > 0"
+          empty="Расхождений нет — либо фасовки совпадают с составом, либо состав не раскрыт."
+          hint="Отклонение = (себестоимость по составу − себестоимость фасовки) ÷ себестоимость по составу × 100. Красным — фасовка дороже состава, жёлтым — дешевле: обычно не задана цена ингредиента на складе или себестоимость фасовки устарела."
+        >
+          <app-rank-list [rows]="costDiffRows()" empty="Нет позиций с раскрытым составом и себестоимостью" />
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Склад</h3>
+      <div class="grid">
+        <app-chart-card
+          title="Стоимость склада по категориям сырья"
+          [sub]="'Остаток на ' + dmy(d.stock.asOf) + ': сумма количество × средневзвешенная себестоимость'"
+          file="sklad-po-kategoriyam"
+          [ready]="!!stockCatDonut()?.slices?.length"
+          empty="На складе нет позиций с ненулевой стоимостью: остатки нулевые или себестоимость не задана."
+          hint="Стоимость категории = Σ (stock.qty × stock.avg_cost) по сырью категории. Средневзвешенная себестоимость меняется только при приходе с ценой, поэтому нулевая стоимость — это либо не проведённые накладные, либо сырьё без прихода."
+          [note]="d.stock.tracked ? 'Учитываем ' + d.stock.tracked + ' складских позиций сырья.' : 'Складских позиций сырья нет.'"
+          [noteWarn]="!d.stock.tracked"
+        >
+          @if (stockCatDonut(); as g) {
+            <app-donut-chart [slices]="g.slices" centerLabel="склад" [centerValue]="money(g.total)" />
+            <app-rank-list class="under" [rows]="stockCatRows()" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Ниже минимального остатка"
+          sub="Позиции, где склад меньше задаваемого минимума"
+          file="nizhe-minimuma"
+          [ready]="d.stock.belowMin.length > 0"
+          empty="Все позиции с заданным минимумом в норме — ниже минимума ничего нет."
+          hint="Полоса = текущий остаток ÷ минимальный остаток × 100. Красным — остаток ноль. Минимум задан только у части позиций; без него позиция в список не попадает."
+        >
+          <app-rank-list [rows]="belowMinRows()" empty="Минимальные остатки не заданы" />
+          @if (d.stock.belowMin.length > belowMinRows().length) {
+            <p class="more">Показаны первые {{ belowMinRows().length }} из {{ d.stock.belowMin.length }} позиций.</p>
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          class="wide"
+          title="Движение складской стоимости"
+          sub="Приход и списание столбцами, остаток на конец бакета — линией"
+          file="oborot-sklada"
+          [frame]="stockTrendChart()"
+          empty="Ни за период, ни до него не было ни одного движения склада."
+          hint="Считается по журналу movements: приход = Σ (qty × unit_cost) положительных движений, списание = Σ стоимости отрицательных движений. Остаток на конец = остаток на начало бакета + приход − списание; начало первого бакета восстанавливается из движений до периода."
+          [note]="d.stock.movements
+            ? 'В журнале ' + d.stock.movements + ' движений, первое — от ' + dmy(d.stock.firstMovement!) + '. Остаток на ' + dmy(d.stock.asOf) + ' — ' + money(d.stock.total) + '.'
+            : 'Журнал движений пуст.'"
+          [noteWarn]="!d.stock.movements"
+        >
+          @if (stockTrendChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="Движений склада нет" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Возраст запасов (FIFO)"
+          sub="Стоимость остатка по давности прихода"
+          file="vozrast-zapasov"
+          [ready]="hasAging()"
+          empty="Не удалось разложить остаток по приходам: нет проведённых накладных или приход меньше остатка."
+          [hint]="'FIFO: остаток каждого вида сырья разкладывается по приходам проведённых накладных в хронологическом порядке, возраст = дней от даты накладной до ' + dmy(d.stock.asOf) + '. Больше 60 дней — кандидаты на списание или переоценку.'"
+          [note]="d.stock.aging.allocated < d.stock.aging.total
+            ? 'Разложено по приходам ' + money(d.stock.aging.allocated) + ' из ' + money(d.stock.aging.total) + ': остаток больше суммы приходов (старые данные или приход без накладной).'
+            : 'Весь учитываемый остаток (' + money(d.stock.aging.total) + ') разложен по приходам.'"
+          [noteWarn]="d.stock.aging.allocated < d.stock.aging.total"
+        >
+          @if (agingChart(); as f) {
+            <app-svg-chart [frame]="f" />
+            <app-rank-list class="under" [rows]="agingRows()" empty="Нет распределённого остатка" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Оборачиваемость сырья"
+          sub="Раз за бакет (левая шкала) и дней запаса (правая)"
+          file="oborachivaemost"
+          [frame]="turnoverChart()"
+          empty="Нужны и списания, и остатки хотя бы в одном бакете — иначе оборачиваемость не считается."
+          hint="Оборачиваемость = стоимость списаний за бакет ÷ средняя складская стоимость бакета. Дней запаса = число дней в бакете ÷ оборачиваемость. Бакет без списаний остаётся без точки."
+        >
+          @if (turnoverChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="Нет списаний и остатков" />
+          }
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Закупки</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="Закупки по месяцам"
+          sub="Проведённые накладные, суммы без PDV"
+          file="zakupki-po-mesyacam"
+          [frame]="purchaseChart()"
+          empty="За выбранный период нет проведённых входящих накладных."
+          hint="Сумма = Σ строк накладных со статусом «проведена» (сторнированные исключены), без PDV — цены в CRM хранятся без налога. Линия справа — число накладных в месяце."
+          [note]="d.purchases.docs
+            ? 'Всего ' + d.purchases.docs + ' накладных на ' + money(d.purchases.total) + '.'
+            : 'Ни одной проведённой накладной за период.'"
+          [noteWarn]="!d.purchases.docs"
+        >
+          @if (purchaseChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="Проведённых накладных нет" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Поставщики"
+          sub="Сумма закупок за период"
+          file="postavshchiki"
+          [ready]="d.purchases.suppliers.length > 0"
+          empty="Нет проведённых накладных — распределение по поставщикам пусто."
+          hint="Полоса = сумма накладных поставщика ÷ общая сумма закупок × 100. Суммы без PDV, сторнированные накладные исключены."
+        >
+          <app-rank-list [rows]="supplierRows()" empty="Нет поставщиков с закупками" />
+        </app-chart-card>
+
+        <app-chart-card
+          title="Закупки по категориям сырья"
+          sub="Структура потраченной суммы"
+          file="zakupki-kategorii"
+          [ready]="!!purchaseCatDonut()?.slices?.length"
+          empty="Нет проведённых накладных за период."
+          hint="Категория берётся из справочника сырья строки накладной; позиции без категории идут в «Без категории»."
+        >
+          @if (purchaseCatDonut(); as g) {
+            <app-donut-chart [slices]="g.slices" centerLabel="закуплено" [centerValue]="money(g.total)" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          class="wide"
+          title="Индекс закупочной цены"
+          sub="Цена вида сырья относительно первого месяца закупок = 100 %"
+          file="indeks-cen"
+          [frame]="priceIndexChart()"
+          empty="За период слишком мало закупок, чтобы сравнить цены между месяцами."
+          hint="Для каждого вида сырья: средняя цена за базовую единицу в месяце (Σ сумма ÷ Σ количество) делится на цену первого месяца с закупками × 100. Разные размерности сравниваются именно индексом, а не абсолютной ценой."
+          [note]="priceIndexChart() ? 'Показаны виды сырья с наибольшими расходами (до 8).' : ''"
+        >
+          @if (priceIndexChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="Нет сопоставимых закупок по месяцам" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Что подорожало и подешевело"
+          sub="Изменение средней цены за период, %"
+          file="izmenenie-cen"
+          [ready]="priceRows().length > 0"
+          empty="Сырьё закупалось не больше одного раза — сравнить цены не с чем."
+          hint="Сравнивается первая и последняя месячная средняя цена закупки вида сырья. Рядом — сумма расходов на вид за период."
+        >
+          <app-rank-list [rows]="priceRows()" empty="Нет повторных закупок" />
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Списания сырья</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="Списания по периодам"
+          sub="Стоимость списаний (столбцы) и число документов (линия, правая шкала)"
+          file="spisaniya-po-periodam"
+          [frame]="writeoffChart()"
+          empty="За период не было ни одного списания сырья."
+          hint="Отрицательные движения склада по стоимости: Σ (|qty| × unit_cost). Включает списания производства, доставки и сторно накладных; положительные корректировки не учитываются."
+          [note]="d.writeoffs.total
+            ? 'Всего списано ' + money(d.writeoffs.total) + ' — это ' + pct(totals() ? (d.writeoffs.total / totals()!.revenue) * 100 : null) + ' выручки периода.'
+            : 'Списаний нет.'"
+        >
+          @if (writeoffChart(); as f) {
+            <app-svg-chart [frame]="f" emptyText="Списаний за период нет" />
+          }
+        </app-chart-card>
+
+        <app-chart-card
+          title="Причины списаний"
+          sub="Доля стоимости по типу документа"
+          file="prichiny-spisaniy"
+          [ready]="d.writeoffs.reasons.length > 0"
+          empty="Нет списаний — причины указывать негде."
+          hint="Группировка по doc_type движения: производство, доставка, сторно накладной, ручное списание. Стоимость — по средней себестоимости на момент списания."
+        >
+          <app-rank-list [rows]="writeoffRows()" empty="Нет списаний" />
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section>
+      <h3>Чего эти данные пока не дают</h3>
+      <p class="lead-note">
+        В техзадании около 30 графиков. Выше те, которые CRM считает по реальным данным. Ниже — то, что
+        требует учёта, которого в системе нет: без него график показывал бы выдуманные числа.
+      </p>
+      @if (unavailable().length) {
+        <button class="btn sm" type="button" (click)="showUnavailable.set(!showUnavailable())">
+          {{ showUnavailable() ? 'Свернуть список' : 'Показать список (' + unavailable().length + ')' }}
+        </button>
+        @if (showUnavailable()) {
+          <ul class="unav">
+            @for (u of unavailable(); track u.title) {
+              <li>
+                <b>{{ u.title }}</b>
+                <span class="spec">{{ u.spec }}</span>
+                <p>{{ u.reason }}</p>
+              </li>
+            }
+          </ul>
+        }
+      }
+    </section>
+  }
+</div>

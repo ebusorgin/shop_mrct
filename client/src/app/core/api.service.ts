@@ -357,6 +357,36 @@ export class ApiService {
     });
   }
 
+  /** Данные вкладки «Графики»: ряды, структуры, ABC/XYZ, склад, закупки, списания. */
+  chartsReport$(params: {
+    from: string;
+    to: string;
+    storeId?: number | null;
+    catalogId?: number | null;
+  }): Observable<M.ChartsReport> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    return this.http.get<M.ChartsReport>(`${this.base}/reports/charts`, { params: hp });
+  }
+
+  /** Те же числа, что на вкладке «Графики», листом на группу графиков + методика. */
+  chartsExport$(params: {
+    from: string;
+    to: string;
+    storeId?: number | null;
+    catalogId?: number | null;
+  }): Observable<HttpResponse<Blob>> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    return this.http.get(`${this.base}/reports/charts-export`, {
+      params: hp,
+      responseType: 'blob',
+      observe: 'response',
+    });
+  }
+
   /** Исправить цену и/или себестоимость фасовок из отчёта (офис). */
   fixSkuPrices$(
     items: { packagingId: number; price?: number; costPrice?: number }[]

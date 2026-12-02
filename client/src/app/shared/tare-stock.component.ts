@@ -113,15 +113,6 @@ const MODE_LABEL: Record<MoveMode, string> = {
           <label class="f grow">Название
             <input [ngModel]="newName()" (ngModelChange)="newName.set($event)" placeholder="например, банка 700 г" />
           </label>
-          <label class="f">Вид
-            <select [ngModel]="newKind()" (ngModelChange)="newKind.set($event)">
-              <option value="jar">банка</option>
-              <option value="lid">крышка</option>
-              <option value="bag">пакет</option>
-              <option value="container">контейнер</option>
-              <option value="other">прочее</option>
-            </select>
-          </label>
           <div class="acts">
             <button type="button" class="btn primary" [disabled]="creating()" (click)="create()">
               {{ creating() ? 'Создаём…' : 'Создать' }}
@@ -297,7 +288,6 @@ export class TareStockComponent implements OnInit {
   readonly addOpen = signal(false);
   readonly creating = signal(false);
   readonly newName = signal('');
-  readonly newKind = signal('jar');
 
   readonly editor = signal<TareEditor | null>(null);
   readonly saveBusy = signal(false);
@@ -347,7 +337,6 @@ export class TareStockComponent implements OnInit {
     this.edit.set(null);
     this.addOpen.set(true);
     this.newName.set('');
-    this.newKind.set('jar');
     this.err.set('');
     this.msg.set('');
   }
@@ -367,7 +356,7 @@ export class TareStockComponent implements OnInit {
     this.creating.set(true);
     this.err.set('');
     this.msg.set('');
-    this.api.createPackage$({ name, kind: this.newKind() }).subscribe({
+    this.api.createPackage$({ name, kind: 'other' }).subscribe({
       next: () => {
         this.creating.set(false);
         this.addOpen.set(false);

@@ -154,7 +154,7 @@ export interface ImportItem {
     vatRate: number | null;
     reason: string | null;
   } | null;
-  match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' } | null;
+  match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' } | null;
   candidates: { productId: number; name: string; sim: number }[];
   newHint: { name: string; categoryId: number } | null;
 }
@@ -237,6 +237,8 @@ export interface ImportJobSummary {
   updatedAt: string;
   author: string;
   waybillId: number | null;
+  /** Статус связанной накладной: 'posted' | 'reversed' — отменённую можно распознать заново. */
+  waybillStatus: string | null;
   error: string | null;
   fileName: string;
   fileCount: number;

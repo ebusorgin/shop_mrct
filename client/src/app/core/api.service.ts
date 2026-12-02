@@ -161,6 +161,10 @@ export class ApiService {
   importJobRetry$(id: number): Observable<{ ok: boolean }> {
     return this.http.post<{ ok: boolean }>(`${this.base}/import/jobs/${id}/retry`, {});
   }
+  /** Распознать заново по уже загруженным фото: результат разбора сбрасывается. */
+  importJobReparse$(id: number): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/import/jobs/${id}/reparse`, {});
+  }
 
   productCatalogs$(): Observable<M.ProductCatalog[]> {
     return this.http.get<M.ProductCatalog[]>(`${this.base}/meta/product-catalogs`);

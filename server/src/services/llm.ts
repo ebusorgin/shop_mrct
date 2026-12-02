@@ -163,6 +163,9 @@ const TRANSCRIBE_TASK =
   'Лучше «?», чем выдуманное число. Сохраняй разделители тысяч/десятичных дробей как напечатаны. Пустых строк не выдумывай.';
 
 function structureTask(catalog: CatalogProduct[], unitCodes: string[], transcript: string): string {
+  // Плоский список псевдонимов: «как напечатано => id «имя»» — модель видит все
+  // запомненные названия строк и не заводит дубль из-за другого языка.
+  const aliasRows = catalog.flatMap((p) => p.aliases.map((a) => `${a} => ${p.id} «${p.name}»`));
   return (
     `Составь JSON вида\n` +
     `{"number":string|null,"supplier":string|null,"date":"YYYY-MM-DD"|null,"supplierPib":string|null,"currency":string|null,` +
@@ -173,6 +176,7 @@ function structureTask(catalog: CatalogProduct[], unitCodes: string[], transcrip
     `"doubt":string|null,"newHint":{"name":string,"category":string}|null}]}\n\n` +
     `${WAREHOUSE_BRIEF}\n` +
     `КАТАЛОГ СКЛАДА (JSON): ${JSON.stringify(catalog)}\n` +
+    `ПСЕВДОНИМЫ (как напечатано => id «имя»; приоритетнее догадок): ${aliasRows.join(' | ') || '—'}\n` +
     `БАЗОВЫЕ ЕДИНИЦЫ СКЛАДА: ${unitCodes.join(', ')} — в них количество приведёт система; ты сама переводить числа НЕ должна.\n\n` +
     `Правила по числам и полям:\n` +
     `- Все числа бери СТРОГО из транскрипции: price — колонка «цена за единицу», lineSum — колонка «сумма строки». ` +
@@ -192,7 +196,9 @@ function structureTask(catalog: CatalogProduct[], unitCodes: string[], transcrip
     `- supplier — из строки ПОСТАВЩИК транскрипции (продавец), не перевозчик.\n` +
     `- name — ДОСЛОВНАЯ копия названия строки, с сортами/брендами/фасовкой; не сокращай и не приводи к каталогу — по нему система запоминает псевдонимы.\n` +
     `- productId — id товара из КАТАЛОГА, если это тот же товар, даже с другим сортом/брендом/языком ` +
-    `("KROMPIR CRVENI KG" -> "Картофель", "LUK BELI OGULJENI" -> "Лук репчатый", "PERŠUN" -> "Укроп"). Сверяй и с aliases.\n` +
+    `("KROMPIR CRVENI KG" -> "Картофель", "LUK BELI OGULJENI" -> "Лук репчатый", "PERŠUN" -> "Укроп"). ` +
+    `Сначала точное совпадение с ПСЕВДОНИМАМИ (регистр и диакритика не важны) — там productId обязателен; ` +
+    `затем имена и aliases каталога. Псевдоним сильнее любых догадок — дубли не создавай.\n` +
     `- Товара нет в каталоге — productId=null и newHint={name: нейтральное складское имя, category: из категорий каталога}.\n` +
     `- candidates — до 3 id самых похожих, иначе [].\n` +
     `- unitCode — ЕДИНИЦА КАК НАПЕЧАТАНО в колонке единиц (kg, kom, G...), даже если она странная; qty/price под неё не пересчитывай. ` +

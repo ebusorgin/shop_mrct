@@ -317,6 +317,10 @@ create table if not exists product_aliases (
   source     text not null default 'waybill',
   created_at timestamptz not null default now()
 );
+-- Псевдоним помнит, у какого поставщика и по какой его шифре он запомнен:
+-- это позволяет отличать одинаковые названия у разных поставщиков.
+alter table product_aliases add column if not exists supplier_id int;
+alter table product_aliases add column if not exists supplier_code text;
 
 -- Остаток материализован и пересчитывается из movements внутри транзакции.
 create table if not exists stock (
@@ -788,6 +792,26 @@ create table if not exists supplier_invoice_items (
   net          numeric(14,2) not null,
   unique (invoice_id, position)
 );
+
+-- Шифры поставщиков: «у этого поставщика такая шифра — этот товар склада».
+-- Заполняется при проведении накладной (человек уже одобрил разбор), а при следующих
+-- накладных шифра узнаёт товар до всякого распознавания названия: сильнее текста.
+create table if not exists supplier_item_codes (
+  -- supplier_id = null — шифра запомнена из накладной, где поставщик не распознан;
+  -- применяется, только если такой код во всех записях ведёт к одному товару
+  supplier_id    int references suppliers(id) on delete cascade,
+  code           text not null,
+  product_id     int not null references materials(id) on delete cascade,
+  raw_name       text not null default '',
+  posted_count   int not null default 1,
+  last_posted_at timestamptz not null default now(),
+  created_at     timestamptz not null default now()
+);
+alter table supplier_item_codes drop constraint if exists supplier_item_codes_pkey;
+alter table supplier_item_codes alter column supplier_id drop not null;
+create unique index if not exists supplier_item_codes_supplier_code_uq
+  on supplier_item_codes (supplier_id, code) nulls not distinct;
+comment on table supplier_item_codes is 'Шифра поставщика -> товар склада: запоминается при проведении накладной и узнаёт позицию в следующих.';
 
 create index if not exists supplier_invoices_supplier_idx on supplier_invoices (supplier_id, doc_date);
 create index if not exists supplier_invoices_date_idx     on supplier_invoices (doc_date desc);

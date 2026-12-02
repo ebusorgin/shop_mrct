@@ -387,6 +387,15 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
       [waybillId, actor?.id ?? null, actor?.login ?? null]
     );
 
+    // разбор этой накладной возвращается в «только что распознан»: в «Накладных в работе»
+    // задание снова можно открыть и приходовать, отметки «уже проведено» нет
+    await c.query(
+      `update import_jobs
+          set status = 'parsed', waybill_id = null, updated_at = now()
+        where waybill_id = $1 and status = 'posted'`,
+      [waybillId]
+    );
+
     // 2) пересчёт остатка и avg_cost по журналу; движения ВСЕХ отменённых накладных
     //    (приход и сторно) выбрасываются — иначе сторно одной отмены, проигранное при
     //    пересчёте другой, заново отравляет средневзвешенную цену

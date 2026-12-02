@@ -32,6 +32,45 @@ export function normName(s: string): string {
 }
 
 /**
+ * Скидка процентом прямо в строке товара («% popusta na red»): цена печатается ДО
+ * скидки, а Iznos — ПОСЛЕ. По напечатанным Кол. × Цена и сумме она восстанавливается
+ * однозначно, даже если модель не вернула скидку отдельной записью.
+ */
+function rowPercentDiscount(input: {
+  docQtyPrinted?: number | null;
+  docPricePrinted?: number | null;
+  lineSum?: number | null;
+  vatRate?: number | null;
+}): { amount: number; amountGross: number | null; percent: number; vatRate: number | null } | null {
+  const q = input.docQtyPrinted ?? null;
+  const p = input.docPricePrinted ?? null;
+  const net = input.lineSum ?? null;
+  if (q == null || q <= 0 || p == null || p <= 0 || net == null || net <= 0) return null;
+  const gross = Math.round(q * p * 100) / 100;
+  if (gross - net <= Math.max(0.02, gross * 0.002)) return null; // скидки нет — только округление
+  const rawPct = (1 - net / gross) * 100;
+  // 14,97 % из-за округления количества — это напечатанные 15 %: близко к целому — округляем
+  const pct = Math.abs(rawPct - Math.round(rawPct)) <= 0.06 ? Math.round(rawPct) : Math.round(rawPct * 100) / 100;
+  if (pct < 0.2 || pct >= 70) return null;
+  const amount = Math.round((gross - net) * 100) / 100;
+  const byPct = Math.round(((gross * pct) / 100) * 100) / 100;
+  if (Math.abs(byPct - amount) > Math.max(0.05, amount * 0.01)) return null;
+  const vat = input.vatRate ?? null;
+  return {
+    amount,
+    amountGross: vat != null ? Math.round(amount * (1 + vat / 100) * 100) / 100 : null,
+    percent: pct,
+    vatRate: vat,
+  };
+}
+
+/** Похоже ли напечатанное обозначение единицы на штуки/упаковки (в т.ч. «Ком.» кириллицей). */
+function isPieceUnitText(s: string | null | undefined): boolean {
+  const t = String(s ?? '').trim().replace(/\.$/, '').toLowerCase().replace(/ё/g, 'е');
+  return /^(kom|kos|komad|komada|pcs|pc|szt|шт|шт1|штука|штук|ком|ко|комад|комада)$/.test(t);
+}
+
+/**
  * Служебные строки накладной, которые НЕ являются товаром. Разделяем на три рода:
  *  - 'discount' — скидки/промо («POPUST», «POUPST: … Kupi više, plati manje!», Akcija/Bonus/Gratis/Rabat);
  *  - 'service'  — плата/доставка/возврат и прочие не-товарные начисления (Naplata/Dostava/Povrat/-Zaokruzivanje);
@@ -86,6 +125,7 @@ const DOC_UNITS: Record<string, { code: string; factor: number }> = {
   шт: { code: 'шт', factor: 1 }, шт1: { code: 'шт', factor: 1 }, штука: { code: 'шт', factor: 1 },
   штук: { code: 'шт', factor: 1 }, szt: { code: 'шт', factor: 1 }, pcs: { code: 'шт', factor: 1 },
   pc: { code: 'шт', factor: 1 }, kom: { code: 'шт', factor: 1 }, komada: { code: 'шт', factor: 1 },
+  ком: { code: 'шт', factor: 1 }, ко: { code: 'шт', factor: 1 }, комад: { code: 'шт', factor: 1 }, комада: { code: 'шт', factor: 1 },
   ko: { code: 'шт', factor: 1 }, komad: { code: 'шт', factor: 1 }, kos: { code: 'шт', factor: 1 },
   ut: { code: 'шт', factor: 1 }, dose: { code: 'шт', factor: 1 },
   packung: { code: 'шт', factor: 1 }, pakovanje: { code: 'шт', factor: 1 },
@@ -338,7 +378,16 @@ export function baseLine(
       notes.push(`${name}: на складе позиция в «${productUnitCode}», а строка даёт «${code}» — приход пересчитаем по коэффициенту пересчёта товара`);
     } else {
       notes.push(`${name}: на складе позиция хранится в «${productUnitCode}», а по документу это «${code}» — смените единицу товара (или задайте коэффициент в номенклатуре), иначе приход не пройдёт`);
+      // штуки на весовом товаре без коэффициента: 4 шт ≠ 4 грамма — просим полный вес
+      if (dCode === 'count' && (productUnitCode === 'г' || productUnitCode === 'мл')) {
+        doubt = doubt ?? `в документе ${trimNum(line.qty ?? 0)} шт — укажите полный вес этой позиции в ${productUnitCode === 'г' ? 'граммах' : 'миллилитрах'}`;
+        notes.push(`${name}: ${doubt}`);
+      }
     }
+  } else if (!code && (productUnitCode === 'г' || productUnitCode === 'мл') && isPieceUnitText(line.unitCode)) {
+    // единица «Kom.» не распознана, но это явно штуки: граммы 1:1 не подставляем
+    doubt = doubt ?? `в документе ${trimNum(line.qty ?? 0)} шт — укажите полный вес этой позиции в ${productUnitCode === 'г' ? 'граммах' : 'миллилитрах'}`;
+    notes.push(`${name}: ${doubt}`);
   }
   return { qty, price, unitCode: code, unitId, forecast, doubt, notes };
 }
@@ -395,6 +444,174 @@ async function trgmCandidates(norm: string): Promise<{ productId: number; name: 
     [norm]
   );
   return rows;
+}
+
+/** Шифры поставщика -> товар склада. Сначала точный поставщик, затем общие шифры. */
+async function loadSupplierCodeMap(
+  supplier: string | null | undefined,
+  supplierPib?: string | null
+): Promise<Map<string, { productId: number; name: string; unitCode: string }>> {
+  const map = new Map<string, { productId: number; name: string; unitCode: string }>();
+  const name = String(supplier ?? '').trim();
+  const pib = String(supplierPib ?? '').trim();
+  if (name || pib) {
+    const { rows } = await pool.query(
+      `select lower(btrim(c.code)) as code, c.product_id as "productId", m.name, u.code as "unitCode"
+         from supplier_item_codes c
+         join suppliers s on s.id = c.supplier_id
+         join materials m on m.id = c.product_id
+         join units u on u.id = m.unit_id
+        where m.active
+          and (($1 <> '' and lower(btrim(s.name)) = lower(btrim($1)))
+               or ($2 <> '' and btrim(s.pib) = btrim($2)))`,
+      [name, pib]
+    );
+    for (const r of rows) {
+      map.set(r.code as string, {
+        productId: r.productId as number,
+        name: r.name as string,
+        unitCode: r.unitCode as string,
+      });
+    }
+  }
+  // Шифры без привязки к поставщику (накладная пришла с пустой шапкой) и шифры других
+  // поставщиков — но только если код во всех записях ведёт к ОДНОМУ товару. Тогда код
+  // сильнее текста, даже когда поставщика в документе не распознали.
+  const { rows: globalRows } = await pool.query(
+    `select lower(btrim(c.code)) as code,
+            (array_agg(c.product_id order by c.posted_count desc))[1] as "productId",
+            (array_agg(m.name order by c.posted_count desc))[1] as name,
+            (array_agg(u.code order by c.posted_count desc))[1] as "unitCode"
+       from supplier_item_codes c
+       join materials m on m.id = c.product_id
+       join units u on u.id = m.unit_id
+      where m.active
+      group by lower(btrim(c.code))
+     having count(distinct c.product_id) = 1`
+  );
+  for (const r of globalRows) {
+    const key = r.code as string;
+    if (!map.has(key)) {
+      map.set(key, {
+        productId: r.productId as number,
+        name: r.name as string,
+        unitCode: r.unitCode as string,
+      });
+    }
+  }
+  return map;
+}
+
+/** Средняя себестоимость на складе по базовой единице — для проверки правдоподобности цен. */
+async function loadStockCosts(): Promise<Map<number, number>> {
+  const { rows } = await pool.query(`select product_id, avg_cost::float8 as "avg" from stock where avg_cost > 0`);
+  return new Map(rows.map((r) => [r.product_id as number, r.avg as number]));
+}
+
+/**
+ * Пересобрать сопоставления в сохранённом результате разбора по текущему каталогу.
+ *
+ * Задание может провисеть днями: за это время появляются псевдонимы и новые товары
+ * (их заводят при приёме соседних накладных), а снимок результата остаётся старым —
+ * и строка, которую склад уже знает, снова предлагает «создать новую». Уверенное
+ * совпадение по шифре/имени/псевдониму/словарю подставляем, сомнительные — не трогаем.
+ */
+export async function refreshStoredMatches(result: unknown): Promise<unknown> {
+  const r = result as {
+    items?: unknown;
+    doc?: { supplier?: string | null; supplierPib?: string | null };
+    discounts?: { total?: number | null; items?: unknown[]; doubt?: unknown };
+  } | null;
+  const items = r?.items;
+  if (!Array.isArray(items) || !items.length) return result;
+  const pending = items.filter(
+    (it): it is Record<string, unknown> =>
+      !!it && typeof it === 'object' && typeof (it as Record<string, unknown>).rawName === 'string'
+  );
+  if (!pending.length) return result;
+  if (r && (!r.discounts || !Array.isArray(r.discounts.items))) {
+    r.discounts = { total: null, items: [] };
+  }
+  const catalog = await loadCatalog();
+  const codeMap = await loadSupplierCodeMap(r?.doc?.supplier, r?.doc?.supplierPib);
+  let derivedDiscounts = 0;
+  for (const it of pending) {
+    // Скидка процентом в строке («% popusta na red»): модель могла её не вернуть,
+    // но по печатным Кол. × Цена и Iznos она восстанавливается однозначно.
+    if (!it.rowDiscount) {
+      const rd = rowPercentDiscount({
+        docQtyPrinted: typeof it.docQtyPrinted === 'number' ? it.docQtyPrinted : null,
+        docPricePrinted: typeof it.docPricePrinted === 'number' ? it.docPricePrinted : null,
+        lineSum: typeof it.lineSum === 'number' ? it.lineSum : null,
+        vatRate: typeof it.vatRate === 'number' ? it.vatRate : null,
+      });
+      if (rd) {
+        it.rowDiscount = {
+          name: '% popusta na red',
+          amount: rd.amount,
+          amountGross: rd.amountGross,
+          percent: rd.percent,
+          vatRate: rd.vatRate,
+          reason: 'скидка по строке — уже учтена в напечатанной сумме',
+        };
+        (r!.discounts!.items as unknown[]).push({
+          name: '% popusta na red',
+          productName: String(it.rawName),
+          discountKind: 'percent',
+          amount: rd.amount,
+          amountGross: rd.amountGross,
+          percent: rd.percent,
+          vatRate: rd.vatRate,
+          includedInLineSum: true,
+          doubt: null,
+        });
+        derivedDiscounts++;
+      }
+    }
+    // цена на склад — от денег строки (в снимке она могла остаться «до скидки»)
+    {
+      const qq = typeof it.qty === 'number' ? it.qty : 0;
+      const ls = typeof it.lineSum === 'number' ? it.lineSum : 0;
+      if (qq > 0 && ls > 0) {
+        const p = Math.round((ls / qq) * 1e10) / 1e10;
+        if (typeof it.price !== 'number' || Math.abs((it.price as number) - p) > Math.abs(p) * 1e-6) it.price = p;
+      }
+    }
+    // Шифра поставщика — самый сильный признак: товар уже был проведён и одобрен.
+    const code = typeof it.supplierCode === 'string' ? it.supplierCode.trim().toLowerCase() : '';
+    const codeHit = code ? codeMap.get(code) : undefined;
+    if (codeHit) {
+      it.match = { productId: codeHit.productId, name: codeHit.name, unitCode: codeHit.unitCode, via: 'code' };
+      it.newHint = null;
+      it.candidates = [];
+      // строка проверена ранее тем же поставщиком — снимаем замечания старого снимка
+      it.warnings = [];
+      it.doubt = null;
+      continue;
+    }
+    if (it.match) continue; // уже сопоставлено сильно (имя/псевдоним/словарь)
+    const rawName = String(it.rawName);
+    const meaning = matchByMeaning(rawName, catalog.products, catalog.byNormName, catalog.byAlias);
+    if (meaning.match) {
+      const p = meaning.match.product;
+      it.match = { productId: p.id, name: p.name, unitCode: p.unitCode, via: meaning.match.via };
+      it.newHint = null;
+      it.candidates = [];
+      continue;
+    }
+    const fresh = await trgmCandidates(normName(rawName));
+    if (!fresh.length) continue;
+    const cur = Array.isArray(it.candidates) ? (it.candidates as { productId: number }[]) : [];
+    const have = new Set(cur.map((c) => c.productId));
+    const add = fresh.filter((c) => !have.has(c.productId));
+    if (add.length) it.candidates = [...cur, ...add].slice(0, 4);
+  }
+  if (r?.discounts && derivedDiscounts) {
+    const list = r.discounts.items as { amount?: number | null }[];
+    const total = Math.round(list.reduce((s, d) => s + Math.abs(d.amount ?? 0), 0) * 100) / 100;
+    r.discounts.total = total || null;
+  }
+  return result;
 }
 
 /**
@@ -1282,6 +1499,10 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
       // сомнений сняли после сопоставления по словарю и каталогу.
       let droppedSuggestions = 0;
       let clearedDoubts = 0;
+      // Шифры этого поставщика из проведённых ранее накладных: товар узнаётся без текста.
+      const supplierCodes = await loadSupplierCodeMap(doc.supplier, doc.supplierPib);
+      // средние цены склада — чтобы поймать «4 грамма гречки за 392 динара»
+      const stockCosts = await loadStockCosts();
 
       for (const it of doc.items) {
         if (!it.name) continue;
@@ -1311,8 +1532,13 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
         it.name = String(it.name).replace(/^\s*\d{8,15}\s+/, '').replace(/\s+/g, ' ').trim();
         const meaning = matchByMeaning(it.name, catalog.products, catalog.byNormName, catalog.byAlias);
         const lex = findLexEntry(it.name);
-        let match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' } | null = null;
-        if (meaning.match) {
+        let match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' } | null = null;
+        const supplierCode = typeof it.supplierCode === 'string' ? it.supplierCode.trim().toLowerCase() : '';
+        const codeHit = supplierCode ? supplierCodes.get(supplierCode) : undefined;
+        if (codeHit) {
+          // «Эта шифра у этого поставщика уже была проведена человеком — это тот товар».
+          match = { productId: codeHit.productId, name: codeHit.name, unitCode: codeHit.unitCode, via: 'code' };
+        } else if (meaning.match) {
           const p = meaning.match.product;
           match = { productId: p.id, name: p.name, unitCode: p.unitCode, via: meaning.match.via };
         } else if (!lex && it.productId != null && validIds.has(it.productId)) {
@@ -1381,6 +1607,26 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
             itemNotes.push(`в документе Кол × Цена = ${trimNum(calc)}, а сумма строки ${trimNum(it.lineSum)} — сверьте с фото`);
           }
         }
+        // Правдоподобность: если выходит «4 г гречки за 392 дин.», это почти всегда штуки,
+        // а не граммы. Сравниваем цену за кг/л со средней закупочной ценой склада.
+        if (
+          match &&
+          conv.qty != null &&
+          conv.qty > 0 &&
+          conv.unitCode === match.unitCode &&
+          (match.unitCode === 'г' || match.unitCode === 'мл') &&
+          it.lineSum != null &&
+          it.lineSum > 0
+        ) {
+          const avg = stockCosts.get(match.productId) ?? 0;
+          const perBase = it.lineSum / conv.qty;
+          if (avg > 0.0001 && (perBase / avg > 10 || perBase / avg < 0.1)) {
+            const unitName = match.unitCode === 'г' ? 'кг' : 'л';
+            itemNotes.push(
+              `цена ${trimNum(perBase * 1000)} дин./${unitName} выглядит нереально: средняя по складу ~${trimNum(avg * 1000)} — возможно, в документе штуки, укажите полный вес`
+            );
+          }
+        }
 
         const rawHint = it.newHint && catSet.has(it.newHint.category.trim().toLowerCase())
           ? it.newHint
@@ -1398,8 +1644,10 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
           docPricePrinted: it.price ?? null,
           docLineGross: it.lineGross ?? null,
           qtyForecast: conv.forecast,
-          doubt: conv.doubt,
-          warnings: itemNotes.filter((n) => n && n !== doubtText),
+          // шифра поставщика — товар уже проведён и одобрен человеком: замечаний и
+          // «сверьте с фото» по такой строке не показываем, только если не хватает цифр
+          doubt: match?.via === 'code' ? null : conv.doubt,
+          warnings: match?.via === 'code' ? [] : itemNotes.filter((n) => n && n !== doubtText),
           price: conv.price,
           vatRate: it.vatRate ? it.vatRate : null,
           vatInferred: !!it.vatInferred,
@@ -1762,6 +2010,61 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
         }
       }
 
+      // ── скидка процентом в строке («% popusta na red») ─────────────
+      // Печатная цена — ДО скидки, Iznos — ПОСЛЕ: разницу фиксируем на строке,
+      // даже если модель не вернула скидку отдельной записью.
+      {
+        let derived = 0;
+        for (const row of outRows) {
+          if (row.rowDiscount) continue;
+          const rd = rowPercentDiscount({
+            docQtyPrinted: row.docQtyPrinted ?? null,
+            docPricePrinted: row.docPricePrinted ?? null,
+            lineSum: row.lineSum ?? null,
+            vatRate: row.vatRate ?? null,
+          });
+          if (!rd) continue;
+          row.rowDiscount = {
+            name: '% popusta na red',
+            amount: rd.amount,
+            amountGross: rd.amountGross,
+            percent: rd.percent,
+            vatRate: rd.vatRate,
+            reason: 'скидка по строке — уже учтена в напечатанной сумме',
+          };
+          outDiscounts.push({
+            name: '% popusta na red',
+            productName: row.rawName ?? null,
+            discountKind: 'percent',
+            amount: rd.amount,
+            amountGross: rd.amountGross,
+            percent: rd.percent,
+            vatRate: rd.vatRate,
+            includedInLineSum: true,
+            doubt: null,
+          });
+          outTargets.push(row);
+          derived++;
+        }
+        if (derived) {
+          corrections.push(
+            `Скидка процентом в строке («% popusta na red») восстановлена по Кол. × Цена и напечатанной сумме: ${derived} стр.`
+          );
+        }
+      }
+
+      // ── деньги строки — главная цифра: цена на склад = сумма строки ÷ количество ──
+      // Печатная цена бывает «до скидки», а сумма — после; приход должен идти от суммы,
+      // иначе строка со скидкой проведётся по полной цене.
+      for (const row of outRows) {
+        const ls = row.lineSum ?? 0;
+        const q = row.qty ?? 0;
+        if (ls > 0 && q > 0) {
+          const p = Math.round((ls / q) * 1e10) / 1e10;
+          if (row.price == null || Math.abs(row.price - p) > Math.abs(p) * 1e-6) row.price = p;
+        }
+      }
+
       // ── «Сверка»: НДС, итоги, предупреждения ────────────────────────
       type OutItem = {
         rawName: string;
@@ -2086,6 +2389,7 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
     // Приход не должен терять продавца: если его ещё нет в справочнике (например, разбор
     // пришёл из старой вкладки без автосоздания), заводим минимальную карточку в той же транзакции.
     let supplierName = isPlaceholderSupplier(supplier) ? '' : supplier;
+    let supplierId: number | null = null;
     if (supplierName) {
       const ensured = await resolveOrCreateSupplier(
         { supplier: supplierName, supplierPib },
@@ -2094,6 +2398,7 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
       );
       if (ensured) {
         supplierName = ensured.ref.name;
+        supplierId = ensured.ref.id;
         if (ensured.created) {
           await auditTx(client, actor, {
             action: 'create',
@@ -2145,20 +2450,60 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
       // запоминаем написание из документа, если оно не совпадает с названием позиции
       const { rows: pn } = await client.query('select name from materials where id = $1', [productId]);
       const alias = normName(rawName);
+      const supplierCode = typeof raw.supplierCode === 'string' ? raw.supplierCode.trim().slice(0, 60) : '';
       if (alias && alias !== normName(pn[0].name)) {
         // Алиас — устойчивая связка «написание → товар». Если он уже закреплён
         // за другим товаром, молча перепривязывать нельзя: это испортит матчинг
         // будущих накладных. Конфликт игнорируем, привязка остаётся прежней.
         const inserted = await client.query(
-          `insert into product_aliases (product_id, alias, alias_raw) values ($1, $2, $3)
+          `insert into product_aliases (product_id, alias, alias_raw, supplier_id, supplier_code)
+           values ($1, $2, $3, $4, $5)
            on conflict (alias) do nothing
            returning product_id`,
-          [productId, alias, rawName.trim()]
+          [productId, alias, rawName.trim(), supplierId, supplierCode || null]
         );
         if (inserted.rowCount) aliasesSaved++;
+        else if (supplierId) {
+          // алиас уже был — дообогащаем его поставщиком/шифрой, товар не меняем
+          await client.query(
+            `update product_aliases
+                set supplier_id = coalesce(supplier_id, $2),
+                    supplier_code = coalesce(supplier_code, $3)
+              where alias = $1 and (supplier_id is null or supplier_code is null)`,
+            [alias, supplierId, supplierCode || null]
+          );
+        }
+      }
+
+      // Шифра поставщика — «паспорт» товара в его каталоге. Проведённая накладная
+      // подтверждает связку человеком, поэтому в следующих документах она решает сразу.
+      if (supplierId && supplierCode) {
+        await client.query(
+          `insert into supplier_item_codes (supplier_id, code, product_id, raw_name, posted_count, last_posted_at)
+           values ($1, $2, $3, $4, 1, now())
+           on conflict (supplier_id, code) do update
+             set product_id = excluded.product_id,
+                 raw_name = excluded.raw_name,
+                 posted_count = supplier_item_codes.posted_count + 1,
+                 last_posted_at = now()`,
+          [supplierId, supplierCode, productId, rawName.trim()]
+        );
       }
 
       items.push({ productId, qty, unitId, price, vatRate });
+    }
+
+    // Напечатанные итоги документа — контрольная сумма прихода: не сходится — не проводим,
+    // сначала человек сверяет строки по фото. (Раньше принималось молча с переплатой.)
+    if (docTotals.net != null && docTotals.net > 0) {
+      const lineNet = Math.round(items.reduce((s, i) => s + i.qty * (i.price ?? 0), 0) * 100) / 100;
+      const tol = Math.max(1, Math.abs(docTotals.net) * 0.005);
+      if (Math.abs(lineNet - docTotals.net) > tol) {
+        throw new ApiError(
+          409,
+          `Сумма строк ${lineNet} не сходится с итогом документа ${docTotals.net} — проверьте накладную по фото и поправьте суммы строк`
+        );
+      }
     }
 
     const waybillId = await ingestWaybill(

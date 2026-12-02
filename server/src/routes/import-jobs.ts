@@ -7,6 +7,7 @@
  * POST   /api/import/jobs/:id/confirm— провести накладную по результату задания
  * POST   /api/import/jobs/:id/cancel — отменить задание
  * POST   /api/import/jobs/:id/retry  — повторить неудачный разбор
+ * POST   /api/import/jobs/:id/reparse — распознать заново по сохранённым фото
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -16,7 +17,7 @@ import { config } from '../config';
 import { ApiError, optNum, reqArr, reqStr, wrap } from '../http';
 import { audit, type Actor } from '../services/audit';
 import { kickImportQueue, type ImportJobFile } from '../services/import-queue';
-import { confirmImport, type ConfirmImportInput } from './import';
+import { confirmImport, refreshStoredMatches, type ConfirmImportInput } from './import';
 
 export const importJobsRouter = Router();
 
@@ -128,6 +129,7 @@ importJobsRouter.get(
               j.updated_at as "updatedAt",
               coalesce(u.full_name, u.login, '') as author,
               j.waybill_id as "waybillId",
+              w.status as "waybillStatus",
               j.error,
               j.files->0->>'name' as "fileName",
               jsonb_array_length(j.files) as "fileCount",
@@ -141,11 +143,13 @@ importJobsRouter.get(
                          where e->'match' is not null and e->'match' <> 'null'::jsonb), 0)::int as matched,
               coalesce(jsonb_array_length(j.result->'warnings'), 0)
                 + coalesce((select sum(jsonb_array_length(coalesce(e->'warnings', '[]'::jsonb)))
-                              from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e), 0) as warnings,
+                              from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e
+                             where coalesce(e->'match'->>'via', '') <> 'code'), 0) as warnings,
               coalesce((select sum(coalesce((e->>'lineSum')::float8, 0))
                           from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e), 0)::float8 as "linesSum"
          from import_jobs j
          left join users u on u.id = j.created_by
+         left join waybills w on w.id = j.waybill_id
         order by j.id desc
         limit $1`,
       [limit]
@@ -170,7 +174,9 @@ importJobsRouter.get(
           const tol = total != null ? Math.max(1, Math.abs(total) * 0.005) : 0;
           if (items === 0) critical = 'high';
           else if (total != null && Math.abs(sum - total) > tol) critical = 'high';
-          else if (total == null || warnings > 0) critical = 'medium';
+          // «внимание» — только когда замечания реально есть; отсутствие напечатанного
+          // итога само по себе замечанием не считаем (иначе в колонке «Замечания» 0 и «внимание»)
+          else if (warnings > 0) critical = 'medium';
           else critical = 'low';
         }
         return { ...r, critical };
@@ -193,7 +199,11 @@ importJobsRouter.get(
       [id]
     );
     if (!rows.length) throw new ApiError(404, 'Задание не найдено');
-    res.json(rows[0]);
+    const row = rows[0];
+    // каталог и псевдонимы могли измениться после разбора — строка, которую склад уже
+    // знает, не должна снова предлагать «создать новую» (результат в БД не трогаем)
+    if (row.status === 'parsed' && row.result) row.result = await refreshStoredMatches(row.result);
+    res.json(row);
   })
 );
 
@@ -229,6 +239,56 @@ importJobsRouter.post(
         where id = $1`,
       [id]
     );
+    kickImportQueue();
+    res.json({ ok: true });
+  })
+);
+
+/**
+ * Повторное распознавание по уже загруженным фото: результат разбора сбрасывается,
+ * задание встаёт в очередь заново. Проведённые накладные не трогаем — это дало бы дубль.
+ */
+importJobsRouter.post(
+  '/jobs/:id/reparse',
+  wrap(async (req, res) => {
+    const id = jobIdParam(req.params.id);
+    const { rows } = await pool.query<JobRow & { waybillId: number | null }>(
+      `select id, status, files, created_by as "createdBy", waybill_id as "waybillId" from import_jobs where id = $1`,
+      [id]
+    );
+    if (!rows.length) throw new ApiError(404, 'Задание не найдено');
+    const job = rows[0];
+    if (job.status === 'queued' || job.status === 'parsing') throw new ApiError(409, 'Разбор уже идёт — дождитесь результата');
+    if (job.status === 'posted') {
+      // повторно распознать можно только отменённый приход: действующий дал бы дубль
+      const { rows: wb } = await pool.query<{ status: string }>(
+        `select status from waybills where id = $1`,
+        [job.waybillId]
+      );
+      if (wb[0]?.status !== 'reversed') {
+        throw new ApiError(409, 'Накладная проведена — сначала отмените приход, затем распознайте заново');
+      }
+    }
+    const files = Array.isArray(job.files) ? job.files : [];
+    if (!files.length) throw new ApiError(409, 'У задания нет файлов — распознавать нечего');
+    const lost = files.filter((f) => {
+      const stored = path.basename(String((f as { stored?: string } | null)?.stored ?? ''));
+      return !stored || !fs.existsSync(path.join(config.uploadsDir, stored));
+    });
+    if (lost.length) throw new ApiError(409, `Фото задания не найдены на диске: ${lost.length}`);
+    await pool.query(
+      `update import_jobs
+          set status = 'queued', result = null, error = null, waybill_id = null,
+              started_at = null, finished_at = null, updated_at = now()
+        where id = $1`,
+      [id]
+    );
+    await audit(req.user, {
+      action: 'update',
+      entity: 'import_job',
+      entityId: id,
+      title: `Задание #${id} отправлено на повторное распознавание`,
+    });
     kickImportQueue();
     res.json({ ok: true });
   })

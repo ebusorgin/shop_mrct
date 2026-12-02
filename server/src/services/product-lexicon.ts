@@ -320,6 +320,10 @@ export function matchByMeaning(
     }
     const hintName = lex.entry.newName ?? lex.entry.product;
     if (hintName) {
+      // Совет словаря — уже русское складское имя. Если такой товар успели завести,
+      // это он и есть: иначе «krastavac» годами предлагал бы создать «огурцы свежие».
+      const byHint = byNormName.get(normText(hintName));
+      if (byHint) return { match: { product: byHint, via: 'lexicon' }, hint: null };
       return { match: null, hint: { name: hintName, category: lex.entry.category, unit: lex.entry.store } };
     }
   }

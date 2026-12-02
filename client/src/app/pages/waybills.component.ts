@@ -1,7 +1,7 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, HostListener, Injector, OnInit, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, HostListener, Injector, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { LogService } from '../core/log.service';
@@ -27,8 +27,10 @@ interface CategoryOption {
 /** Решение по одной распознанной строке: привязать к позиции или создать новую. */
 interface ImpDraft {
   rawName: string;
-  qty: number | null;         // уже в базовых единицах (г/мл/шт)
-  unitId: number | null;      // базовая единица склада
+  qty: number | null;         // уже в базовых единицах (г/мл/шт), после граммовки — пересчитано
+  unitId: number | null;      // складская единица товара для существующей позиции
+  /** Единица строки в документе (до подстановки складской) — нужна для запроса полного веса. */
+  docUnitId: number | null;
   docUnitPrinted: string | null; // как напечатано в документе («kg») — для сверки
   docQtyPrinted: number | null;  // напечатанное количество (50)
   docPricePrinted: number | null; // напечатанная цена за напечатанную единицу — редактируется
@@ -48,7 +50,9 @@ interface ImpDraft {
   productId: number | null;
   /** Выбранная в карточке категория для фильтра списка товаров (null — все категории). */
   pickCat: number | null;
-  via: string | null;         // name | alias | llm
+  via: string | null;         // name | alias | lexicon | code | llm
+  /** Шифра поставщика из документа: «паспорт» товара у этого поставщика. */
+  supplierCode: string | null;
   candidates: { productId: number; name: string; sim?: number }[];
   newName: string;
   newCategoryId: number | null;
@@ -79,10 +83,13 @@ interface ImpOrig {
 /** Состояние строки для статуса и фильтра: что мешает провести её на склад. */
 type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
 
+/** Разделы «Входящих накладных»: хаб-плитки и экраны, в которые они ведут. */
+type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
+
 @Component({
   selector: 'app-waybills',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `.vat-note{color:#b45309;font-weight:600}
@@ -131,12 +138,38 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .add-more input{position:absolute;inset:0;opacity:0;font-size:0;cursor:pointer}
     .files-hint{font-size:12px}
     .badge.clickable{cursor:pointer}
-    .lightbox{position:fixed;inset:0;z-index:100;background:rgba(15,23,42,.88);display:flex;align-items:center;justify-content:center;padding:16px}
-    .lightbox img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.5)}
-    .lb-close{position:absolute;top:10px;right:14px;z-index:2;border:0;background:rgba(255,255,255,.15);color:#fff;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-    .lb-cap{position:absolute;bottom:10px;left:0;right:0;text-align:center;color:#e2e8f0;font-size:12px}
-    .lb-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;border:0;background:rgba(255,255,255,.12);color:#fff;border-radius:10px;width:44px;height:64px;font-size:26px;cursor:pointer}
-    .lb-nav.prev{left:10px}.lb-nav.next{right:10px}.lb-nav:disabled{opacity:.25}
+    /* ===== плавающее окно фото: перетаскивается за шапку, внутри — зум и панорама ===== */
+    .pf-win{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:120;width:clamp(320px,62vw,760px);max-height:84vh;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:0 18px 50px rgba(15,23,42,.35);overflow:hidden}
+    .pf-win.pf-moved{transform:none}
+    .pf-win.pf-sized{max-height:none;max-width:calc(100vw - 16px)}
+    .pf-win.pf-sized .pf-canvas{height:auto;flex:1 1 auto}
+    .pf-resize{position:absolute;right:0;bottom:0;width:18px;height:18px;z-index:3;cursor:nwse-resize;touch-action:none;
+      background:linear-gradient(135deg,transparent 45%,#94a3b8 45%,#94a3b8 55%,transparent 55%,transparent 68%,#94a3b8 68%,#94a3b8 78%,transparent 78%)}
+    /* ручки ресайза: любые края и углы окна */
+    .pf-rz{position:absolute;z-index:3;touch-action:none}
+    .pf-rz.n{top:0;left:12px;right:12px;height:6px;cursor:ns-resize}
+    .pf-rz.s{bottom:0;left:12px;right:12px;height:6px;cursor:ns-resize}
+    .pf-rz.w{left:0;top:12px;bottom:12px;width:6px;cursor:ew-resize}
+    .pf-rz.e{right:0;top:12px;bottom:12px;width:6px;cursor:ew-resize}
+    .pf-rz.nw{top:0;left:0;width:13px;height:13px;cursor:nwse-resize}
+    .pf-rz.ne{top:0;right:0;width:13px;height:13px;cursor:nesw-resize}
+    .pf-rz.sw{bottom:0;left:0;width:13px;height:13px;cursor:nesw-resize}
+    .pf-rz.se{bottom:0;right:0;width:16px;height:16px;cursor:nwse-resize;
+      background:linear-gradient(135deg,transparent 45%,#94a3b8 45%,#94a3b8 55%,transparent 55%,transparent 68%,#94a3b8 68%,#94a3b8 78%,transparent 78%)}
+    .pf-head{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#f1f5f9;border-bottom:1px solid var(--border);cursor:move;user-select:none;touch-action:none}
+    .pf-grip{color:#94a3b8;font-size:14px}
+    .pf-cap{flex:1;min-width:0;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .pf-tools{display:flex;align-items:center;gap:4px;cursor:default}
+    .pf-btn{min-width:30px;height:28px;border:1px solid var(--border);background:#fff;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;padding:0 8px}
+    .pf-btn:hover{border-color:var(--accent);color:var(--accent)}
+    .pf-btn:disabled{opacity:.4;cursor:default}
+    .pf-btn.pf-x{color:var(--red);border-color:#f0c4c6}
+    .pf-zoom{min-width:46px;text-align:center;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted)}
+    .pf-canvas{position:relative;flex:1 1 auto;height:56vh;min-height:240px;background:#0f172a;overflow:hidden;display:flex;align-items:center;justify-content:center;touch-action:none}
+    .pf-canvas.pan{cursor:grab}
+    .pf-canvas.pan:active{cursor:grabbing}
+    .pf-canvas img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;pointer-events:none;will-change:transform}
+    .pf-foot{padding:6px 10px;font-size:11px;color:var(--muted);background:#f8fafc;border-top:1px solid var(--border)}
 
     /* ===== умный приход: сетка разбора ===== */
     .meta-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,160px) minmax(0,2fr);gap:10px;align-items:end;margin-bottom:6px}
@@ -170,9 +203,12 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
 
     /* сама карточка: цветная полоса слева показывает состояние */
     .rc{margin-top:10px;border:1px solid var(--border);border-left:4px solid #c3d5e6;border-radius:12px;background:#fff;box-shadow:var(--shadow);overflow:hidden}
-    .rc-fix,.rc-check{border-left-color:#e0a800}
-    .rc-new{border-left-color:var(--accent)}
-    .rc-ready{border-left-color:#22a35a}
+    /* цвет рамки карточки строки = состояние: зелёный — замечаний нет,
+       жёлтый — незначительные (проверить), красный — блокер (нужно дополнить) */
+    .rc-fix{border-color:var(--red);border-left-color:var(--red);background:#fff6f6}
+    .rc-check{border-color:#e0a800;border-left-color:#e0a800}
+    .rc-new{border-color:#22a35a;border-left-color:#22a35a}
+    .rc-ready{border-color:#22a35a;border-left-color:#22a35a}
 
     .rc-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:start;padding:12px 14px 10px;background:linear-gradient(180deg,#fbfdff,#fff);border-bottom:1px solid #eef3f8}
     .rc-idx{width:26px;height:26px;border-radius:8px;background:#eef4fb;color:#3b5a78;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;margin-top:2px}
@@ -200,11 +236,18 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .rc-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
     .rc-nums{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px;padding:12px 14px;border-right:1px solid #eef3f8;align-content:start}
     .rc-field{display:flex;flex-direction:column;gap:3px;min-width:0}
+    /* граммовка обязательна: поле подсвечивается, пока не заполнено */
+    .rc-field.rc-need{border:1px solid #e8b04a;background:#fff8e6;border-radius:10px;padding:8px 10px}
+    .rc-field.rc-need.rc-need-on{border-color:var(--red);background:#fff3f3;box-shadow:0 0 0 3px rgba(225,27,34,.12)}
+    .rc-field.rc-need .rc-label{color:#8a5a00}
+    .rc-field.rc-need.rc-need-on .rc-label{color:var(--red)}
     .rc-label{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.35px;color:var(--muted)}
     .rc-label em{font-style:normal;font-size:11px;font-weight:500;text-transform:none;letter-spacing:0;color:#94a3b8}
     .rc-inline{display:flex;align-items:stretch;gap:6px;min-width:0}
     .rc-inline input{flex:1 1 auto;min-width:0;font-weight:600;font-variant-numeric:tabular-nums}
     .rc-inline select{flex:0 0 76px;min-width:0}
+    /* у найденного товара единица не выбирается — показываем складскую как факт */
+    .rc-unit{flex:0 0 60px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;background:#eef2f7;color:var(--muted);font-weight:700;font-size:13px;padding:0 6px;user-select:none}
     .rc-cur{flex:0 0 auto;display:inline-flex;align-items:center;padding:0 4px;font-size:12px;color:var(--muted);white-space:nowrap}
     .rc-hint{font-size:11.5px;line-height:1.35;color:var(--muted)}
     .rc-hint.bad{color:var(--amber);font-weight:600}
@@ -360,7 +403,9 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     .sm-fields{display:grid;grid-template-columns:minmax(0,1fr) 170px minmax(0,1.6fr);gap:10px;margin:10px 0 0}
     .sm-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-radius:10px;padding:8px 10px;margin-top:10px;font-size:12px}
     .sm-check.ok{background:#eaf8f0;color:#146c43}
-    .sm-check.bad{background:#fff7e2;color:#8a5a00}
+    .sm-check.bad{background:#fdeaea;color:#b4232a;border:1px solid #f0c4c6}
+    .sm-check.bad .sm-chip{border-color:#f0c4c6;background:#fff}
+    .sm-check.bad .sm-chip i{color:#b4232a}
     .sm-check.na{background:#f1f5f9;color:#475569}
     .sm-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:26px 18px;border:1px dashed var(--border);border-radius:12px;background:#fbfcfe;margin-top:10px}
     .sm-empty-ico{font-size:34px}
@@ -434,6 +479,25 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
       .rc-filters button{flex:1}
       .rc-bar-info .muted{display:none}
     }
+
+    /* ===== хаб раздела: четыре плитки, подробности — внутри ===== */
+    .hub-sub{margin:-8px 0 16px;max-width:560px;color:var(--muted);font-size:13px;line-height:1.45}
+    .hub{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;max-width:1000px}
+    .hub-card{display:flex;align-items:center;gap:14px;padding:18px 16px;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);text-decoration:none;color:var(--text);transition:border-color .15s,box-shadow .15s}
+    .hub-card:hover{border-color:var(--accent);box-shadow:0 4px 14px rgba(31,145,217,.14)}
+    .hub-ico{flex:0 0 auto;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;background:var(--accent-soft);font-size:21px}
+    .hub-body{min-width:0;display:flex;flex-direction:column;gap:2px}
+    .hub-body b{font-size:15px;font-weight:600}
+    .hub-body small{color:var(--muted);font-size:12.5px;line-height:1.35}
+    .hub-n{margin-left:auto;flex:0 0 auto;padding:2px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+    .hub-arrow{margin-left:8px;color:var(--muted);font-size:15px}
+    .hub-back{display:inline-block;margin-bottom:12px;color:var(--brand-blue-dark);font-size:13px;font-weight:600;text-decoration:none}
+    .hub-back:hover{text-decoration:underline}
+    .form-narrow{max-width:820px}
+    @media (max-width:640px){
+      .hub{grid-template-columns:1fr}
+      .hub-card{padding:14px}
+    }
 `,
   ],
   template: `
@@ -441,7 +505,37 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
     @if (err()) { <div class="err">{{ err() }}</div> }
     @if (msg()) { <div class="ok-msg">{{ msg() }}</div> }
 
-    @if (jobs().length || jobsErr()) {
+    @if (!panel()) {
+      <p class="hub-sub">Приход товара на склад: снимок накладной, ручной ввод и история приёмок.</p>
+      <div class="hub">
+        <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'jobs' }">
+          <span class="hub-ico">🗂</span>
+          <span class="hub-body"><b>Накладные в работе</b><small>Разбор фото и черновики, которые ещё не проведены на склад</small></span>
+          @if (jobsActive()) { <span class="hub-n">{{ jobsActive() }}</span> }
+          <span class="hub-arrow">→</span>
+        </a>
+        <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'journal' }">
+          <span class="hub-ico">📒</span>
+          <span class="hub-body"><b>Журнал накладных</b><small>Проведённые приходы: поставщик, суммы, документы</small></span>
+          @if (list().length) { <span class="hub-n">{{ list().length }}</span> }
+          <span class="hub-arrow">→</span>
+        </a>
+        <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'new' }">
+          <span class="hub-ico">📝</span>
+          <span class="hub-body"><b>Новая накладная</b><small>Ручной приход на склад по базовым единицам</small></span>
+          <span class="hub-arrow">→</span>
+        </a>
+        <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'smart' }">
+          <span class="hub-ico">🧾</span>
+          <span class="hub-body"><b>Умный приход</b><small>Фото накладной — ИИ прочитает позиции и сверит итоги</small></span>
+          <span class="hub-arrow">→</span>
+        </a>
+      </div>
+    } @else {
+      <a class="hub-back" routerLink="/waybills">← Все разделы</a>
+    }
+
+    @if (panel() === 'jobs') {
       <div class="panel jobs-panel">
         <div class="row" style="align-items:center">
           <h3 style="margin:0">🗂 Накладные в работе</h3>
@@ -477,9 +571,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
               </td>
               <td data-l="замечания">
                 @if (j.critical) {
-                  <span class="j-warn-count" [title]="'Замечаний: ' + j.warnings">{{ j.warnings }}</span>
+                  @if (j.warnings) {
+                    <span class="j-warn-count" [title]="'Замечаний: ' + j.warnings">{{ j.warnings }}</span>
+                  }
                   <span [class]="'j-crit ' + j.critical"
-                        [title]="j.critical === 'high' ? 'Суммы не сходятся или разбор пустой — проверьте перед приёмом' : j.critical === 'medium' ? 'Есть замечания или не напечатан итог' : 'Замечаний нет'">
+                        [title]="j.critical === 'high' ? 'Суммы не сходятся или разбор пустой — проверьте перед приёмом' : j.critical === 'medium' ? 'Есть замечания — проверьте перед приёмом' : 'Замечаний нет'">
                     {{ j.critical === 'high' ? 'критично' : j.critical === 'medium' ? 'внимание' : 'ок' }}
                   </span>
                 } @else {
@@ -496,18 +592,25 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                 @if (j.status === 'failed') {
                   <button type="button" class="btn sm" (click)="retryJob(j)">Повторить</button>
                 }
+                @if (j.status === 'parsed' || j.status === 'cancelled' || (j.status === 'posted' && j.waybillStatus === 'reversed')) {
+                  <button type="button" class="btn sm" [disabled]="jobBusy()"
+                          title="Распознать заново по сохранённым фото (например, после пополнения склада и псевдонимов)"
+                          (click)="reparseJob(j)">↻</button>
+                }
                 @if (j.status === 'queued' || j.status === 'parsed' || j.status === 'failed') {
                   <button type="button" class="btn sm" title="Отменить задание" (click)="cancelJob(j)">✕</button>
                 }
               </td>
             </tr>
+          } @empty {
+            <tr class="empty"><td colspan="7">Активных заданий нет — сфотографируйте накладную в «Умный приход»</td></tr>
           }
         </table>
         <p class="muted j-hint">Разбор идёт на сервере — страницу можно закрыть и вернуться позже.</p>
       </div>
     }
 
-    <div class="grid2 wl">
+    @if (panel() === 'journal') {
       <!-- ===== список ===== -->
       <div class="panel" id="journal">
         <h3>Журнал накладных</h3>
@@ -591,9 +694,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
           </div>
         }
       </div>
+    }
 
+    @if (panel() === 'new') {
       <!-- ===== создание ===== -->
-      <div class="panel" id="new">
+      <div class="panel form-narrow" id="new">
         <h3>Новая накладная (приход на склад)</h3>
         <div class="meta-grid">
           <label class="f">Номер<input [(ngModel)]="number" placeholder="напр. 1042" /></label>
@@ -632,10 +737,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
           После проведения позиции сразу ложатся на склад и попадают в журнал движений.
         </p>
       </div>
-    </div>
+    }
 
+    @if (panel() === 'smart') {
     <!-- ===== умный импорт из файла ===== -->
-    <div class="panel" id="smart" style="margin-top:16px">
+    <div class="panel" id="smart">
       <div class="sm-head">
         <div class="sm-title">
           <span class="sm-ico">🧾</span>
@@ -685,7 +791,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
         <div class="sm-pend">
           @for (f of pendFiles(); track f.uid) {
             <span class="pend">
-              <img class="thumb" [src]="f.dataUrl" [alt]="f.name" title="Кликните, чтобы открыть во весь экран" (click)="openGallery($index)" />
+              <img class="thumb" [src]="f.dataUrl" [alt]="f.name" title="Открыть фото в плавающем окне (зум и перетаскивание)" (click)="openGallery($index)" />
               <button class="pm" type="button" title="Убрать фото" (click)="removePend($index)">✕</button>
             </span>
           }
@@ -744,7 +850,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                 @if (isPdf(curUrl())) {
                   <span class="badge clickable" (click)="openPdf(curUrl())">📄 PDF</span>
                 } @else {
-                  <img class="thumb" [src]="curUrl()" alt="Фото накладной" title="Кликните, чтобы открыть во весь экран" (click)="openGallery(curLb() ?? 0)" />
+                  <img class="thumb" [src]="curUrl()" alt="Фото накладной" title="Открыть фото в плавающем окне (зум и перетаскивание)" (click)="openGallery(curLb() ?? 0)" />
                 }
               }
               <span class="sm-ai" [title]="p.fileName">🤖 ИИ · {{ p.fileName }}@if (p.extraFiles?.length) { · {{ sheetsWord(1 + p.extraFiles!.length) }} одной накладной }</span>
@@ -752,6 +858,11 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                 <button type="button" class="btn sm" [disabled]="impBusy()"
                         title="Перечитать фото и показать, что именно увидел ИИ — когда цифра в строке не сходится"
                         (click)="reparseWithTranscript()">🔍 сверить с фото</button>
+              }
+              @if (jobId()) {
+                <button type="button" class="btn sm" [disabled]="impBusy() || jobBusy()"
+                        title="Распознать заново по этим же фото — с текущим складом и псевдонимами; старый разбор заменится"
+                        (click)="reparseCurrent()">↻ заново</button>
               }
               <label class="btn sm" title="Добавить ещё лист к этой накладной и перечитать документ">
                 ＋ лист
@@ -785,7 +896,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
               @if (isPdf(g)) {
                 <span class="badge clickable" (click)="openPdf(g)">📄 лист {{ $index + 1 }}</span>
               } @else {
-                <img class="thumb" [src]="g" [attr.alt]="'Лист ' + ($index + 1)" title="Кликните, чтобы открыть во весь экран" (click)="openGallery($index)" />
+                <img class="thumb" [src]="g" [attr.alt]="'Лист ' + ($index + 1)" title="Открыть фото в плавающем окне (зум и перетаскивание)" (click)="openGallery($index)" />
               }
             }
           </div>
@@ -836,7 +947,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                 <div class="rc-chips">
                   <span class="rc-state" [class]="'st-' + stt.key"><i></i>{{ stt.label }}</span>
                   @if (it.mode === 'match' && it.via) { <span class="rc-tag">{{ viaLabel(it.via) }}</span> }
-                  @if (it.qtyForecast) {
+                  @if (it.qtyForecast && !isCodeTrusted(it)) {
                     <span class="rc-tag amber" title="ИИ решил, что позицию класть на склад содержимым (упаковки -> г/мл): количество и цена пересчитаны, сумма строки не изменилась">пересчёт по фасовке</span>
                   }
                   @if (it.discount; as dsc) {
@@ -854,16 +965,30 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
 
             <div class="rc-body">
               <div class="rc-nums">
-                <label class="rc-field">
-                  <span class="rc-label">Количество <em>на склад</em></span>
+                <label class="rc-field" [class.rc-need]="needsPieceGrams(it)"
+                       [class.rc-need-on]="needsPieceGrams(it) && (it.qty ?? 0) <= 0">
+                  <span class="rc-label">Количество <em>{{ needsPieceGrams(it) ? 'полный вес, ' + unitCodeOf(it.unitId) : 'на склад' }}</em></span>
                   <span class="rc-inline">
-                    <input type="number" [(ngModel)]="it.qty" (ngModelChange)="recalcPrice(it)" title="Количество в базовых единицах (г/мл/шт)" aria-label="Количество" />
-                    <select [(ngModel)]="it.unitId" (ngModelChange)="onDraftChange()" title="Базовая складская единица (г/мл/шт)" aria-label="Единица">
-                      <option [ngValue]="null">—</option>
-                      @for (u of units(); track u.id) { <option [ngValue]="u.id">{{ u.code }}</option> }
-                    </select>
+                    <input type="number" [(ngModel)]="it.qty" (ngModelChange)="recalcPrice(it)"
+                           [title]="needsPieceGrams(it) ? 'В документе ' + (it.docUnitPrinted || 'шт') + ' — введите полный вес этой позиции в ' + unitCodeOf(it.unitId) : 'Количество в базовых единицах (г/мл/шт)'"
+                           [placeholder]="needsPieceGrams(it) ? 'полный вес, ' + unitCodeOf(it.unitId) : ''"
+                           aria-label="Количество" />
+                    @if (it.mode === 'match' && it.productId != null) {
+                      <span class="rc-unit" title="Единица хранения товара склада — меняется в карточке товара, не в накладной">{{ unitCodeOf(it.unitId) }}</span>
+                    } @else {
+                      <select [(ngModel)]="it.unitId" (ngModelChange)="onDraftChange()" title="Базовая складская единица (г/мл/шт)" aria-label="Единица">
+                        <option [ngValue]="null">—</option>
+                        @for (u of units(); track u.id) { <option [ngValue]="u.id">{{ u.code }}</option> }
+                      </select>
+                    }
                   </span>
-                  <small class="rc-hint">{{ qtyHint(it) || 'Базовые единицы: г / мл / шт' }}</small>
+                  <small class="rc-hint" [class.bad]="needsPieceGrams(it) && (it.qty ?? 0) <= 0">
+                    @if (needsPieceGrams(it) && (it.qty ?? 0) <= 0) {
+                      в документе {{ trim(it.docQtyPrinted ?? 0) }} {{ it.docUnitPrinted || 'шт' }} — укажите полный вес этой позиции в {{ unitCodeOf(it.unitId) }}
+                    } @else {
+                      {{ qtyHint(it) || 'Базовые единицы: г / мл / шт' }}
+                    }
+                  </small>
                   @if (unitMismatch(it); as mm) {
                     @if (mm.massVolume) {
                       <button type="button" class="btn sm rc-unitfix" (click)="alignUnit(it)"
@@ -897,8 +1022,8 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                     <input type="number" step="any" [(ngModel)]="it.lineSum" (ngModelChange)="onSumEdit(it)" aria-label="Сумма строки в документе" title="Сумма строки без PDV — деньги этой позиции. Правится вместе с ценой: меняете сумму — пересчитается цена, меняете цену — пересчитается сумма" />
                     <span class="rc-cur">{{ cur() }}</span>
                   </span>
-                  <small class="rc-hint" [class.bad]="lineMismatch(it)">
-                    @if (lineMismatch(it)) { не сходится с документом — сверьте с фото }
+                  <small class="rc-hint" [class.bad]="lineMismatch(it) && !isCodeTrusted(it)">
+                    @if (lineMismatch(it) && !isCodeTrusted(it)) { не сходится с документом — сверьте с фото }
                     @else if (it.lineSumPrinted) { как напечатано{{ it.discount ? ', скидка уже вычтена' : '' }} }
                     @else { собрано из Кол × Цена }
                   </small>
@@ -911,8 +1036,8 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
                     <span class="rc-cur">%</span>
                   </span>
                   <small class="rc-hint">
-                    @if (it.vatSuspect) { ⚠ прочитан неуверенно — сверьте с фото }
-                    @else if (it.vatInferred) { ⚠ выведен по итогам — проверьте ставку }
+                    @if (it.vatSuspect && !isCodeTrusted(it)) { ⚠ прочитан неуверенно — сверьте с фото }
+                    @else if (it.vatInferred && !isCodeTrusted(it)) { ⚠ выведен по итогам — проверьте ставку }
                     @else if (it.vatRate) { +{{ trim(c((it.qty ?? 0) * (it.price ?? 0) * it.vatRate / 100)) }} {{ cur() }} к нетто }
                     @else { без налога }
                   </small>
@@ -990,7 +1115,7 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
               </div>
             </div>
 
-            @if (it.warnings.length || it.doubt) {
+            @if ((it.warnings.length || it.doubt) && !isCodeTrusted(it)) {
               <div class="rc-notes" aria-label="Замечания по строке">
                 @if (it.doubt) { <div class="rc-note">🤖 {{ it.doubt }}</div> }
                 @for (w of it.warnings; track $index) { <div class="rc-note">⚠ {{ w }}</div> }
@@ -1077,18 +1202,48 @@ type ImpLineState = 'fix' | 'check' | 'new' | 'ready';
         }
       }
     </div>
+    }
 
-    <!-- просмотр фото пакета во весь экран: листы с телефона часто перекрываются — сравниваем по очереди.
-         закрытие по клику вне фото или Esc, стрелки/A-D — между листами -->
+    <!-- плавающее окно фото при сверке: листы с телефона часто перекрываются —
+         сравниваем по очереди; окно перетаскивается за шапку, внутри зум колесом и панорама -->
     @if (lbPhoto(); as photo) {
-      <div class="lightbox" (click)="closeLb()">
-        <button class="lb-close" type="button">✕ Закрыть</button>
-        @if (galleryCount() > 1) {
-          <button class="lb-nav prev" type="button" [disabled]="curLb() === 0" (click)="stepLb(-1, $event)">‹</button>
-          <button class="lb-nav next" type="button" [disabled]="curLb() == null || curLb()! >= galleryCount() - 1" (click)="stepLb(1, $event)">›</button>
-        }
-        <img [src]="photo" alt="Фото накладной" (click)="$event.stopPropagation()" />
-        <div class="lb-cap">{{ lbCaption() }} — кликните вне фото, чтобы закрыть</div>
+      <div class="pf-win" [class.pf-moved]="lbPos()" [class.pf-sized]="!!lbSize()"
+           [style.left.px]="lbPos()?.x" [style.top.px]="lbPos()?.y"
+           [style.width.px]="lbSize()?.w" [style.height.px]="lbSize()?.h">
+        <div class="pf-head"
+             (pointerdown)="lbStartDrag($event)" (pointermove)="lbDragMove($event)"
+             (pointerup)="lbEndDrag($event)" (pointercancel)="lbEndDrag($event)">
+          <span class="pf-grip" aria-hidden="true">⠿</span>
+          <span class="pf-cap">{{ lbCaption() }}</span>
+          <span class="pf-tools" (pointerdown)="$event.stopPropagation()">
+            @if (galleryCount() > 1) {
+              <button type="button" class="pf-btn" [disabled]="curLb() === 0" (click)="stepLb(-1)" title="Предыдущий лист (←)">‹</button>
+              <button type="button" class="pf-btn" [disabled]="curLb() == null || curLb()! >= galleryCount() - 1" (click)="stepLb(1)" title="Следующий лист (→)">›</button>
+            }
+            <button type="button" class="pf-btn" title="Уменьшить" (click)="lbZoomBy(0.8)">−</button>
+            <span class="pf-zoom">{{ lbZoomPct() }}%</span>
+            <button type="button" class="pf-btn" title="Увеличить" (click)="lbZoomBy(1.25)">+</button>
+            <button type="button" class="pf-btn" title="Масштаб 100%" (click)="lbZoomReset()">1:1</button>
+            <button type="button" class="pf-btn pf-x" title="Закрыть (Esc)" (click)="closeLb()">✕</button>
+          </span>
+        </div>
+        <div class="pf-canvas" [class.pan]="lbZoom() > 1"
+             (wheel)="lbWheel($event)"
+             (pointerdown)="lbPanStart($event)" (pointermove)="lbPanMove($event)"
+             (pointerup)="lbPanEnd($event)" (pointercancel)="lbPanEnd($event)"
+             (dblclick)="lbZoomReset()">
+          <img [src]="photo" [alt]="lbCaption()" [style.transform]="lbImgTransform()" draggable="false" />
+        </div>
+        <div class="pf-foot">колесо — масштаб · зум → тяните фото · шапка — окно · края и углы — размер · Esc — закрыть</div>
+        <span class="pf-rz n"  (pointerdown)="lbResizeStart($event, 'n')"  (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz s"  (pointerdown)="lbResizeStart($event, 's')"  (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz w"  (pointerdown)="lbResizeStart($event, 'w')"  (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz e"  (pointerdown)="lbResizeStart($event, 'e')"  (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz nw" (pointerdown)="lbResizeStart($event, 'nw')" (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz ne" (pointerdown)="lbResizeStart($event, 'ne')" (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz sw" (pointerdown)="lbResizeStart($event, 'sw')" (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
+        <span class="pf-rz se" title="Потяните за край или угол, чтобы изменить размер"
+              (pointerdown)="lbResizeStart($event, 'se')" (pointermove)="lbResizeMove($event)" (pointerup)="lbResizeEnd($event)" (pointercancel)="lbResizeEnd($event)"></span>
       </div>
     }
   `,
@@ -1124,8 +1279,11 @@ export class WaybillsComponent implements OnInit {
   }
 
   list = signal<WaybillShort[]>([]);
-  /** ?panel= из быстрых действий: прокрутить к панели после загрузки журнала */
-  anchor = signal<string | null>(null);
+  /** ?panel=jobs|journal|new|smart — какой раздел открыт; null — хаб с плитками. */
+  panel = signal<WaybillsPanel | null>(null);
+  private router = inject(Router);
+  /** Задания, которым ещё нужен человек: очередь, разбор, готов к приёму, ошибка. */
+  jobsActive = computed(() => this.jobs().filter((j) => j.status !== 'posted' && j.status !== 'cancelled').length);
   detail = signal<Waybill | null>(null);
   products = signal<Product[]>([]);
   units = signal<Unit[]>([]);
@@ -1179,31 +1337,23 @@ export class WaybillsComponent implements OnInit {
     this.api.products$().subscribe((p) => this.products.set(p));
     this.api.units$().subscribe((u) => this.units.set(u));
     this.api.categoriesDictionary$().subscribe((c) => this.categories.set(c));
-    // быстрые действия панели приходят как ?panel=new|smart|journal — прокручиваем к нужной панели
+    // раздел приходит как ?panel=jobs|journal|new|smart; без него — хаб с плитками
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((p) => {
         const v = typeof p['panel'] === 'string' ? p['panel'] : '';
-        this.anchor.set(['new', 'smart', 'journal'].includes(v) ? v : null);
+        const next: WaybillsPanel | null =
+          v === 'jobs' || v === 'journal' || v === 'new' || v === 'smart' ? v : null;
+        if (next !== this.panel()) {
+          this.panel.set(next);
+          queueMicrotask(() => window.scrollTo({ top: 0 }));
+        }
       });
     effect(
       () => {
         this.logs.lines();
         const box = this.logBox()?.nativeElement;
         if (box) queueMicrotask(() => (box.scrollTop = box.scrollHeight));
-      },
-      { injector: this.injector }
-    );
-    effect(
-      () => {
-        const id = this.anchor();
-        if (id) {
-          untracked(() => {
-            this.anchor.set(null);
-            // панель может отрисоваться в этом же тике — прокручиваем после рендера
-            queueMicrotask(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-          });
-        }
       },
       { injector: this.injector }
     );
@@ -1335,6 +1485,27 @@ export class WaybillsComponent implements OnInit {
     const i = this.curLb();
     return i == null ? null : this.impGallery()[i] ?? null;
   });
+  /** Плавающее окно фото: позиция, масштаб и смещение панорамы. */
+  lbPos = signal<{ x: number; y: number } | null>(null);
+  lbSize = signal<{ w: number; h: number } | null>(null);
+  private lbResizeDrag: {
+    id: number;
+    dir: 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+    sx: number;
+    sy: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null = null;
+  lbZoom = signal(1);
+  lbOff = signal<{ x: number; y: number }>({ x: 0, y: 0 });
+  lbImgTransform = computed(
+    () => `translate(${this.lbOff().x}px, ${this.lbOff().y}px) scale(${this.lbZoom()})`
+  );
+  lbZoomPct = computed(() => Math.round(this.lbZoom() * 100));
+  private lbDrag: { id: number; dx: number; dy: number } | null = null;
+  private lbPanDrag: { id: number; sx: number; sy: number; ox: number; oy: number } | null = null;
   isPdf(url: string): boolean {
     return url.startsWith('data:application/pdf') || url.includes('mime=application/pdf');
   }
@@ -1353,6 +1524,8 @@ export class WaybillsComponent implements OnInit {
       window.open(url, '_blank');
       return;
     }
+    this.lbZoomReset();
+    this.lbPos.set(null);
     this.curLb.set(i);
   }
   openPdf(url: string): void {
@@ -1366,7 +1539,119 @@ export class WaybillsComponent implements OnInit {
     const i = this.curLb();
     if (i == null) return;
     const next = i + d;
-    if (next >= 0 && next < this.galleryCount()) this.curLb.set(next);
+    if (next >= 0 && next < this.galleryCount()) {
+      this.curLb.set(next);
+      this.lbZoomReset();
+    }
+  }
+
+  /** Зум колесом и кнопками; при возврате к 100 % панорама сбрасывается. До 1200 %. */
+  lbZoomBy(f: number): void {
+    const z = Math.round(Math.min(12, Math.max(0.25, this.lbZoom() * f)) * 100) / 100;
+    this.lbZoom.set(z);
+    if (z <= 1) this.lbOff.set({ x: 0, y: 0 });
+  }
+  lbZoomReset(): void {
+    this.lbZoom.set(1);
+    this.lbOff.set({ x: 0, y: 0 });
+  }
+  lbWheel(ev: WheelEvent): void {
+    ev.preventDefault();
+    this.lbZoomBy(ev.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }
+
+  /** Перетаскивание окна за шапку. */
+  lbStartDrag(ev: PointerEvent): void {
+    const el = (ev.currentTarget as HTMLElement).closest('.pf-win') as HTMLElement | null;
+    const r = el?.getBoundingClientRect() ?? null;
+    if (r) this.lbPos.set({ x: r.left, y: r.top });
+    this.lbDrag = { id: ev.pointerId, dx: r ? ev.clientX - r.left : 0, dy: r ? ev.clientY - r.top : 0 };
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    ev.preventDefault();
+  }
+  lbDragMove(ev: PointerEvent): void {
+    if (!this.lbDrag || this.lbDrag.id !== ev.pointerId) return;
+    const x = Math.min(Math.max(0, ev.clientX - this.lbDrag.dx), Math.max(0, window.innerWidth - 140));
+    const y = Math.min(Math.max(0, ev.clientY - this.lbDrag.dy), Math.max(0, window.innerHeight - 60));
+    this.lbPos.set({ x, y });
+  }
+  lbEndDrag(ev: PointerEvent): void {
+    if (this.lbDrag?.id === ev.pointerId) this.lbDrag = null;
+  }
+
+  /** Панорама фото внутри окна — только когда есть зум. */
+  lbPanStart(ev: PointerEvent): void {
+    if (this.lbZoom() <= 1) return;
+    this.lbPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, ox: this.lbOff().x, oy: this.lbOff().y };
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    ev.preventDefault();
+  }
+  lbPanMove(ev: PointerEvent): void {
+    if (!this.lbPanDrag || this.lbPanDrag.id !== ev.pointerId) return;
+    this.lbOff.set({
+      x: this.lbPanDrag.ox + ev.clientX - this.lbPanDrag.sx,
+      y: this.lbPanDrag.oy + ev.clientY - this.lbPanDrag.sy,
+    });
+  }
+  lbPanEnd(ev: PointerEvent): void {
+    if (this.lbPanDrag?.id === ev.pointerId) this.lbPanDrag = null;
+  }
+
+  /** Изменение размера окна за любой край или угол. */
+  lbResizeStart(ev: PointerEvent, dir: 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'): void {
+    const el = (ev.currentTarget as HTMLElement).closest('.pf-win') as HTMLElement | null;
+    const r = el?.getBoundingClientRect();
+    if (!r) return;
+    // центрированное окно (transform) переводим в явные координаты — иначе ресайз «прыгнет»
+    this.lbPos.set({ x: Math.round(r.left), y: Math.round(r.top) });
+    this.lbSize.set({ w: Math.round(r.width), h: Math.round(r.height) });
+    this.lbResizeDrag = {
+      id: ev.pointerId,
+      dir,
+      sx: ev.clientX,
+      sy: ev.clientY,
+      x: r.left,
+      y: r.top,
+      w: r.width,
+      h: r.height,
+    };
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    ev.preventDefault();
+  }
+  lbResizeMove(ev: PointerEvent): void {
+    const d = this.lbResizeDrag;
+    if (!d || d.id !== ev.pointerId) return;
+    const dx = ev.clientX - d.sx;
+    const dy = ev.clientY - d.sy;
+    const MINW = 340;
+    const MINH = 260;
+    let x = d.x;
+    let y = d.y;
+    let w = d.w;
+    let h = d.h;
+    if (d.dir.includes('e')) {
+      w = Math.min(Math.max(MINW, d.w + dx), Math.max(MINW, window.innerWidth - d.x - 12));
+    }
+    if (d.dir.includes('w')) {
+      // тянем левый край: правый остаётся на месте
+      const right = d.x + d.w;
+      x = Math.max(0, Math.min(d.x + dx, right - MINW));
+      w = right - x;
+    }
+    if (d.dir.includes('s')) {
+      h = Math.min(Math.max(MINH, d.h + dy), Math.max(MINH, window.innerHeight - d.y - 12));
+    }
+    if (d.dir.includes('n')) {
+      // тянем верхний край: низ остаётся на месте
+      const bottom = d.y + d.h;
+      y = Math.max(0, Math.min(d.y + dy, bottom - MINH));
+      h = bottom - y;
+    }
+    this.lbPos.set({ x: Math.round(x), y: Math.round(y) });
+    this.lbSize.set({ w: Math.round(w), h: Math.round(h) });
+  }
+  lbResizeEnd(ev: PointerEvent): void {
+    if (this.lbResizeDrag?.id === ev.pointerId) this.lbResizeDrag = null;
   }
   lbCaption(): string {
     const i = this.curLb();
@@ -1550,6 +1835,8 @@ export class WaybillsComponent implements OnInit {
     return (
       !!this.impNumber.trim() &&
       items.length > 0 &&
+      // напечатанные итоги — контрольная сумма прихода: не сходятся — приходовать нельзя
+      (!this.docHasTotals() || this.docSumsOk()) &&
       items.every(
         (i) =>
           (i.qty ?? 0) > 0 &&
@@ -1563,11 +1850,17 @@ export class WaybillsComponent implements OnInit {
   confirmBlockers(): string {
     if (this.canConfirm()) return '';
     const out: string[] = [];
+    if (this.docHasTotals() && !this.docSumsOk()) {
+      out.push(
+        `итоги документа не сходятся: нетто в документе ${fmtMoney(this.docNet() ?? 0)}, по строкам ${fmtMoney(this.impTotal())} — сверьте строки с фото`
+      );
+    }
     if (!this.impNumber.trim()) out.push('не заполнен номер накладной');
     const bad: string[] = [];
     this.impItems().forEach((i, idx) => {
       const what =
-        (i.qty ?? 0) <= 0 ? 'количество'
+        this.needsPieceGrams(i) && (i.qty ?? 0) <= 0 ? 'полный вес позиции'
+          : (i.qty ?? 0) <= 0 ? 'количество'
           : i.unitId == null ? 'единица склада'
           : i.mode === 'match' ? (i.productId == null ? 'товар не выбран' : null)
           : (!i.newName.trim() || i.newUnitId == null) ? 'название/единица нового товара'
@@ -1745,9 +2038,15 @@ export class WaybillsComponent implements OnInit {
     }
   }
 
+  /** Перейти в раздел: URL повторяет выбор, чтобы работали «назад» и прямые ссылки. */
+  private go(panel: WaybillsPanel): void {
+    this.router.navigate([], { relativeTo: this.route, queryParams: { panel } });
+  }
+
   /** Открыть готовое задание в карточке разбора; проведённое — сразу в накладной. */
   openJob(j: ImportJobSummary): void {
     if (j.status === 'posted' && j.waybillId) {
+      this.go('journal');
       this.open(j.waybillId);
       return;
     }
@@ -1779,7 +2078,7 @@ export class WaybillsComponent implements OnInit {
         this.impFilter.set('all');
         this.impItems.set(r.items.map((it) => this.toDraft(it)));
         this.impFileName.set(r.fileName);
-        queueMicrotask(() => document.getElementById('smart')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+        this.go('smart');
       },
       error: (e) => {
         this.jobBusy.set(false);
@@ -1802,6 +2101,45 @@ export class WaybillsComponent implements OnInit {
     this.api.importJobRetry$(j.id).subscribe({
       next: () => this.loadJobs(),
       error: (e) => this.jobsErr.set(httpErr(e)),
+    });
+  }
+
+  /** Перепрогнать распознавание по уже загруженным фото: старый разбор заменяется новым. */
+  reparseJob(j: ImportJobSummary): void {
+    if (!confirm(`Распознать заново «${j.fileName}» по сохранённым фото?\nТекущий разбор будет заменён.`)) return;
+    this.jobBusy.set(true);
+    this.jobsErr.set('');
+    this.api.importJobReparse$(j.id).subscribe({
+      next: () => {
+        this.jobBusy.set(false);
+        this.msg.set(`Задание #${j.id} поставлено на повторное распознавание`);
+        this.loadJobs();
+      },
+      error: (e) => {
+        this.jobBusy.set(false);
+        this.jobsErr.set(httpErr(e));
+      },
+    });
+  }
+
+  /** То же из открытой карточки задания: сбросить разбор и отправить на повторное распознавание. */
+  reparseCurrent(): void {
+    const id = this.jobId();
+    if (id == null) return;
+    if (!confirm('Распознать накладную заново по сохранённым фото?\nТекущий разбор будет заменён.')) return;
+    this.jobBusy.set(true);
+    this.impErr.set('');
+    this.api.importJobReparse$(id).subscribe({
+      next: () => {
+        this.jobBusy.set(false);
+        this.resetSmart();
+        this.msg.set(`Задание #${id} отправлено на повторное распознавание — результат появится в «Накладные в работе»`);
+        this.loadJobs();
+      },
+      error: (e) => {
+        this.jobBusy.set(false);
+        this.impErr.set(httpErr(e));
+      },
     });
   }
 
@@ -1858,7 +2196,12 @@ export class WaybillsComponent implements OnInit {
 
   /** Строка разбора -> черновик решения: сервер уже пересчитал qty/price в базовые (г/мл/шт). */
   private toDraft(it: ImportItem): ImpDraft {
-    const unitId = it.unitId ?? (it.match ? this.unitIdByCode(it.match.unitCode) : null);
+    const lineUnitId = it.unitId ?? null;
+    // у существующего товара приходуем в его единице хранения (г/мл/шт), а не в печатной
+    const stockUnitId = it.match
+      ? this.unitIdByCode(it.match.unitCode) ?? this.products().find((p) => p.id === it.match!.productId)?.unitId ?? null
+      : null;
+    const unitId = it.match ? stockUnitId ?? lineUnitId : lineUnitId;
     const doubt = it.doubt?.trim() ?? '';
     // сумма строки — якорь денег; в документах без колонки «Вред» собираем её из печатных Кол × Цена
     const printed = it.lineSum != null && it.lineSum > 0;
@@ -1873,6 +2216,7 @@ export class WaybillsComponent implements OnInit {
       rawName: it.rawName,
       qty: it.qty,
       unitId,
+      docUnitId: lineUnitId,
       docUnitPrinted: it.docUnitPrinted ?? null,
       docQtyPrinted: it.docQtyPrinted ?? null,
       docPricePrinted: it.docPricePrinted ?? null,
@@ -1891,12 +2235,21 @@ export class WaybillsComponent implements OnInit {
       productId: pickedId,
       pickCat: pickedCategory,
       via: it.match?.via ?? null,
+      supplierCode: it.supplierCode ?? null,
       candidates: it.candidates,
       newName: it.newHint?.name ?? it.rawName,
       newCategoryId: it.newHint?.categoryId ?? this.defaultCategoryId(),
       newUnitId: unitId ?? this.baseUnits()[0]?.id ?? null,
       orig: null as unknown as ImpOrig,
     };
+    // штуки в документе, товар на складе весовой/объёмный и коэффициента нет:
+    // количество посчитаем после веса одной штуки. Старую подсказку «смените единицу»
+    // убираем — её заменяет обязательное поле граммовки.
+    if (this.needsPieceGrams(draft)) {
+      draft.warnings = draft.warnings.filter((w) => !/хранится в/.test(w));
+      draft.qty = null;
+      draft.price = null;
+    }
     draft.orig = {
       qty: draft.qty,
       unitId: draft.unitId,
@@ -1933,6 +2286,9 @@ export class WaybillsComponent implements OnInit {
 
   /** Подсказка под количеством: читаемое из базового + как напечатано в документе. */
   qtyHint(it: ImpDraft): string {
+    if (this.needsPieceGrams(it) && it.qty == null) {
+      return it.docQtyPrinted != null ? `в документе ${trim(it.docQtyPrinted)} ${it.docUnitPrinted ?? 'шт'}` : '';
+    }
     if (it.qty == null) return '';
     const code = this.unitCodeOf(it.unitId);
     if (!code) return '';
@@ -2027,7 +2383,17 @@ export class WaybillsComponent implements OnInit {
   }
 
   viaLabel(via: string): string {
-    return via === 'alias' ? '🔖 найдено по псевдониму' : via === 'name' ? 'найдено по названию' : via === 'llm' ? 'подобрано по смыслу' : '';
+    return via === 'code'
+      ? '🏷 шифра поставщика — проверено ранее'
+      : via === 'alias'
+        ? '🔖 найдено по псевдониму'
+        : via === 'lexicon'
+          ? '📚 найдено по словарю'
+          : via === 'name'
+            ? 'найдено по названию'
+            : via === 'llm'
+              ? 'подобрано по смыслу'
+              : '';
   }
 
   /** Запомнит ли сервер псевдоним: написание в документе отличается от складского названия. */
@@ -2050,7 +2416,8 @@ export class WaybillsComponent implements OnInit {
   /** Чего не хватает для проведения строки — короткими словами, для статуса и подсказки. */
   lineMissing(it: ImpDraft): string[] {
     const out: string[] = [];
-    if ((it.qty ?? 0) <= 0) out.push('количество');
+    if (this.needsPieceGrams(it) && (it.qty ?? 0) <= 0) out.push('полный вес позиции');
+    else if ((it.qty ?? 0) <= 0) out.push('количество');
     if (it.unitId == null) out.push('единица склада');
     if (it.mode === 'match') {
       if (it.productId == null) out.push('товар склада');
@@ -2060,8 +2427,15 @@ export class WaybillsComponent implements OnInit {
     return out;
   }
 
+  /** Строка узнана по шифре поставщика: товар и фасовка уже проверялись человеком при проведении. */
+  isCodeTrusted(it: ImpDraft): boolean {
+    return it.mode === 'match' && it.via === 'code';
+  }
+
   /** Почему строку стоит проверить по фото — даже если она формально заполнена. */
   lineFlags(it: ImpDraft): string[] {
+    // шифра поставщика — проверено ранее: повторно гонять человека по фото не нужно
+    if (this.isCodeTrusted(it)) return [];
     const f: string[] = [];
     if (it.vatSuspect) f.push('PDV прочитан неуверенно');
     if (it.vatInferred) f.push('PDV выведен по итогам документа');
@@ -2076,6 +2450,15 @@ export class WaybillsComponent implements OnInit {
     const missing = this.lineMissing(it);
     if (missing.length) {
       return { key: 'fix', label: 'нужно дополнить', hint: `Дополните: ${missing.join(', ')}` };
+    }
+    if (this.isCodeTrusted(it)) {
+      const product = this.products().find((p) => p.id === it.productId);
+      const code = it.supplierCode ? `шифра ${it.supplierCode} · ` : '';
+      return {
+        key: 'ready',
+        label: 'готово',
+        hint: `${code}товар проверялся ранее · на склад: «${product?.name ?? '—'}» · ${fmtQty(it.qty ?? 0, this.unitCodeOf(it.unitId))}`,
+      };
     }
     const flags = this.lineFlags(it);
     if (flags.length) {
@@ -2123,10 +2506,8 @@ export class WaybillsComponent implements OnInit {
   /** Один клик по подсказке «похожие» — сразу привязывает товар и запоминает псевдоним при подтверждении. */
   pickCandidate(it: ImpDraft, productId: number): void {
     it.mode = 'match';
-    it.productId = productId;
-    const p = this.products().find((x) => x.id === productId);
-    if (p) it.pickCat = p.categoryId;
-    this.touchItems();
+    // та же привязка, что и из селектора: единица — из карточки товара, штуки -> граммовка
+    this.onProductPicked(it, productId);
   }
 
   /** Категории товаров склада с количеством позиций — отдельное поле в карточке. */
@@ -2165,7 +2546,17 @@ export class WaybillsComponent implements OnInit {
     it.productId = productId;
     if (productId != null) {
       const p = this.products().find((x) => x.id === productId);
-      if (p) it.pickCat = p.categoryId;
+      if (p) {
+        it.pickCat = p.categoryId;
+        // единицу берём из карточки товара: склад принимает только свою единицу
+        if (it.unitId !== p.unitId) it.unitId = p.unitId;
+        it.qtyForecast = false; // выбор товара ручной — прошлый авто-пересчёт больше не про эту строку
+        if (this.needsPieceGrams(it)) {
+          // штуки в документе, товар весовой: количество — полный вес, вводит человек
+          it.qty = null;
+          it.price = null;
+        }
+      }
     }
     this.touchItems();
   }
@@ -2175,6 +2566,25 @@ export class WaybillsComponent implements OnInit {
   onDraftChange(): void {
     if (this.confirmErr()) this.confirmErr.set('');
     this.touchItems();
+  }
+
+  /** Похоже ли напечатанное обозначение единицы на штуки/упаковки (в т.ч. «Ком.» кириллицей). */
+  isPieceUnitText(s: string | null | undefined): boolean {
+    const t = String(s ?? '').trim().replace(/\.$/, '').toLowerCase().replace(/ё/g, 'е');
+    return /^(kom|kos|komad|komada|pcs|pc|szt|шт|шт1|штука|штук|ком|ко|комад|комада)$/.test(t);
+  }
+
+  /**
+   * Товар на складе весовой/объёмный (г/мл), а в документе штуки: 4 шт — это не 4 грамма.
+   * Просим ввести ПОЛНЫЙ вес позиции прямо в поле «Количество».
+   */
+  needsPieceGrams(it: ImpDraft): boolean {
+    if (it.mode !== 'match' || it.productId == null || it.qtyForecast) return false;
+    const prod = this.products().find((p) => p.id === it.productId);
+    const stockUnit = prod ? this.units().find((u) => u.id === prod.unitId) : undefined;
+    if (!stockUnit || stockUnit.dimension === 'count') return false;
+    const docUnit = it.docUnitId != null ? this.units().find((u) => u.id === it.docUnitId) : undefined;
+    return docUnit?.dimension === 'count' || this.isPieceUnitText(it.docUnitPrinted);
   }
 
   /**
@@ -2355,6 +2765,7 @@ export class WaybillsComponent implements OnInit {
       docTotalGross: this.impDocGross,
       items: this.impItems().map((i) => ({
         rawName: i.rawName,
+        supplierCode: i.supplierCode ?? null,
         qty: i.qty,
         unitId: i.unitId,
         price: i.price ?? 0,

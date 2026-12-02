@@ -54,6 +54,22 @@ export class ApiService {
   createPackage$(body: { name: string; kind: string }): Observable<{ id: number; name: string; kind: string }> {
     return this.http.post<{ id: number; name: string; kind: string }>(`${this.base}/packages`, body);
   }
+  /** Правка тары: название, вид и цена за штуку. */
+  patchPackage$(id: number, body: { name?: string; kind?: string; price?: number }): Observable<{ ok: boolean }> {
+    return this.http.patch<{ ok: boolean }>(`${this.base}/packages/${id}`, body);
+  }
+  /** Фото тары: base64 уже сжатого на клиенте изображения. */
+  uploadPackagePhoto$(id: number, base64: string, mime: string): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/packages/${id}/photo`, { base64, mime });
+  }
+  deletePackagePhoto$(id: number): Observable<{ ok: boolean }> {
+    return this.http.delete<{ ok: boolean }>(`${this.base}/packages/${id}/photo`);
+  }
+  /** URL фото тары (отдаётся с cookie-сессией); version сбрасывает кэш после замены. */
+  packagePhotoUrl(id: number, version?: string | null): string {
+    const v = version ? `?v=${encodeURIComponent(version)}` : '';
+    return `${this.base}/packages/${id}/photo${v}`;
+  }
   /** Удалить тару (только если не используется и без движений). */
   deletePackage$(id: number): Observable<{ ok: boolean }> {
     return this.http.delete<{ ok: boolean }>(`${this.base}/packages/${id}`);

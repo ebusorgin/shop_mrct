@@ -16,6 +16,25 @@ interface TareEdit {
   comment: string;
 }
 
+/** Правка карточки тары: название, вид, цена и фото. */
+interface TareEditor {
+  id: number;
+  name: string;
+  kind: string;
+  price: number;
+  hasPhoto: boolean;
+  photoAt: string | null;
+  /** Текущий остаток — определяет текст подсказки о переоценке. */
+  qty: number;
+}
+
+/** Выбранное фото, уже сжатое на клиенте до jpeg. */
+interface PendingPhoto {
+  base64: string;
+  mime: string;
+  preview: string;
+}
+
 const KIND_LABEL: Record<string, string> = {
   jar: 'банка',
   lid: 'крышка',
@@ -44,11 +63,22 @@ const MODE_LABEL: Record<MoveMode, string> = {
     .fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
     .fields .f { min-width: 120px; }
     .fields .grow { flex: 1; min-width: 180px; }
-    .fields input { width: 100%; }
+    .fields input, .fields select { width: 100%; }
     .acts { display: flex; gap: 6px; }
+    .photo-box { display: flex; gap: 12px; align-items: flex-start; margin-top: 12px; }
+    .photo-box img { width: 120px; height: 120px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); background: #f3f5f7; }
+    .photo-empty { width: 120px; height: 120px; border-radius: 10px; border: 1px dashed var(--border); background: #fafbfc;
+                   display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 34px; }
+    .photo-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+    .photo-actions .hint { font-size: 11px; color: var(--muted); max-width: 220px; line-height: 1.4; }
+    .photo-input { display: none; }
     .tare-table { margin: 0; }
     .tare-table .acts-cell { white-space: nowrap; text-align: right; }
     .tare-table .acts-cell .btn { margin-left: 4px; }
+    .tare-name { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .thumb { width: 38px; height: 38px; flex: none; border-radius: 8px; object-fit: cover; border: 1px solid var(--border); background: #f3f5f7; }
+    .no-thumb { width: 38px; height: 38px; flex: none; border-radius: 8px; border: 1px dashed var(--border); background: #fafbfc;
+                display: inline-flex; align-items: center; justify-content: center; color: var(--muted); font-size: 16px; }
     .icon-btn { border: 1px solid var(--border); background: #fff; color: var(--muted); width: 26px; height: 26px;
                 border-radius: 7px; cursor: pointer; font-size: 11px; line-height: 1; padding: 0; }
     .icon-btn.danger { color: #c0392b; border-color: #e5b4b4; }
@@ -67,7 +97,8 @@ const MODE_LABEL: Record<MoveMode, string> = {
   template: `
     <div class="tare-head">
       <p>Тара ведётся отдельно от складской номенклатуры: банки, крышки, пакеты и контейнеры.
-         Приход увеличивает остаток по цене за штуку, списание уменьшает, корректировка задаёт изменение вручную.</p>
+         Приход увеличивает остаток по цене за штуку, списание уменьшает, корректировка задаёт изменение вручную.
+         Название, вид, цену и фото можно изменить кнопкой ✎.</p>
       <button type="button" class="btn primary" (click)="openCreate()">＋ Новая тара</button>
       <button type="button" class="btn sm" [disabled]="loading()" (click)="load()">⟳ Обновить</button>
     </div>
@@ -82,8 +113,25 @@ const MODE_LABEL: Record<MoveMode, string> = {
           <label class="f grow">Название
             <input [ngModel]="newName()" (ngModelChange)="newName.set($event)" placeholder="например, банка 700 г" />
           </label>
+          <div class="acts">
+            <button type="button" class="btn primary" [disabled]="creating()" (click)="create()">
+              {{ creating() ? 'Создаём…' : 'Создать' }}
+            </button>
+            <button type="button" class="btn" [disabled]="creating()" (click)="closeCreate()">Отмена</button>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (editor(); as e) {
+      <div class="edit-card">
+        <b>Редактирование тары</b>
+        <div class="fields">
+          <label class="f grow">Название
+            <input [ngModel]="e.name" (ngModelChange)="setEditorName($event)" />
+          </label>
           <label class="f">Вид
-            <select [ngModel]="newKind()" (ngModelChange)="newKind.set($event)">
+            <select [ngModel]="e.kind" (ngModelChange)="setEditorKind($event)">
               <option value="jar">банка</option>
               <option value="lid">крышка</option>
               <option value="bag">пакет</option>
@@ -91,12 +139,41 @@ const MODE_LABEL: Record<MoveMode, string> = {
               <option value="other">прочее</option>
             </select>
           </label>
-          <div class="acts">
-            <button type="button" class="btn primary" [disabled]="creating()" (click)="create()">
-              {{ creating() ? 'Создаём…' : 'Создать' }}
-            </button>
-            <button type="button" class="btn" [disabled]="creating()" (click)="closeCreate()">Отмена</button>
+          <label class="f">Цена за шт, {{ currency() }}
+            <input type="number" min="0" step="any" [ngModel]="e.price" (ngModelChange)="setEditorPrice($event)" />
+          </label>
+        </div>
+        @if (e.qty > 0) {
+          <p class="muted" style="margin:8px 0 0;font-size:11.5px">
+            Цена — это себестоимость тары: весь остаток ({{ fmtQty(e.qty, 'шт') }}) переоценивается на новую цену.
+          </p>
+        } @else {
+          <p class="muted" style="margin:8px 0 0;font-size:11.5px">
+            Остатка нет — цена сохранится как ориентир. Первый приход задаст себестоимость по своей цене.
+          </p>
+        }
+        <div class="photo-box">
+          @if (editorPhotoUrl(); as src) {
+            <img [src]="src" alt="Фото тары" />
+          } @else {
+            <div class="photo-empty">🫙</div>
+          }
+          <div class="photo-actions">
+            <label class="btn sm">
+              {{ photoReading() ? 'Читаем…' : (editorPhotoUrl() ? 'Заменить фото' : 'Загрузить фото') }}
+              <input class="photo-input" type="file" accept="image/*" [disabled]="photoReading()" (change)="onPhotoPick($event)" />
+            </label>
+            @if (editorPhotoUrl()) {
+              <button type="button" class="btn sm" (click)="removeEditorPhoto()">Убрать фото</button>
+            }
+            <span class="hint">JPG или PNG до 15 МБ. Фото сжимается автоматически.</span>
           </div>
+        </div>
+        <div class="acts" style="margin-top:12px">
+          <button type="button" class="btn primary" [disabled]="saveBusy()" (click)="saveEdit()">
+            {{ saveBusy() ? 'Сохраняем…' : 'Сохранить' }}
+          </button>
+          <button type="button" class="btn" [disabled]="saveBusy()" (click)="closeEditor()">Отмена</button>
         </div>
       </div>
     }
@@ -140,12 +217,22 @@ const MODE_LABEL: Record<MoveMode, string> = {
       </tr>
       @for (r of rows(); track r.id) {
         <tr>
-          <td><b>{{ r.name }}</b></td>
+          <td>
+            <div class="tare-name">
+              @if (r.hasPhoto) {
+                <img class="thumb" [src]="photoUrl(r)" [alt]="r.name" loading="lazy" />
+              } @else {
+                <span class="no-thumb">🫙</span>
+              }
+              <b>{{ r.name }}</b>
+            </div>
+          </td>
           <td class="muted">{{ kindLabel(r.kind) }}</td>
           <td class="num">{{ fmtQty(r.qty, 'шт') }}</td>
           <td class="num">{{ money(r.avgCost) }}</td>
           <td class="num">{{ money(r.value) }}</td>
           <td class="acts-cell">
+            <button type="button" class="btn sm" title="Редактировать тару" (click)="openEdit(r)">✎</button>
             <button type="button" class="btn sm" (click)="start(r, 'receipt')">+ приход</button>
             <button type="button" class="btn sm" (click)="start(r, 'writeoff')">− списать</button>
             <button type="button" class="btn sm" (click)="start(r, 'adjustment')">± корректировка</button>
@@ -201,7 +288,12 @@ export class TareStockComponent implements OnInit {
   readonly addOpen = signal(false);
   readonly creating = signal(false);
   readonly newName = signal('');
-  readonly newKind = signal('jar');
+
+  readonly editor = signal<TareEditor | null>(null);
+  readonly saveBusy = signal(false);
+  readonly photoReading = signal(false);
+  readonly pendingPhoto = signal<PendingPhoto | null>(null);
+  readonly photoRemove = signal(false);
 
   readonly fmtQty = fmtQty;
   readonly money = fmtMoney;
@@ -236,11 +328,15 @@ export class TareStockComponent implements OnInit {
     return MODE_LABEL[mode];
   }
 
+  photoUrl(row: PackageStockRow): string {
+    return this.api.packagePhotoUrl(row.id, row.photoAt);
+  }
+
   openCreate(): void {
+    this.editor.set(null);
     this.edit.set(null);
     this.addOpen.set(true);
     this.newName.set('');
-    this.newKind.set('jar');
     this.err.set('');
     this.msg.set('');
   }
@@ -260,7 +356,7 @@ export class TareStockComponent implements OnInit {
     this.creating.set(true);
     this.err.set('');
     this.msg.set('');
-    this.api.createPackage$({ name, kind: this.newKind() }).subscribe({
+    this.api.createPackage$({ name, kind: 'other' }).subscribe({
       next: () => {
         this.creating.set(false);
         this.addOpen.set(false);
@@ -290,7 +386,181 @@ export class TareStockComponent implements OnInit {
     });
   }
 
+  // ---- правка карточки тары ----
+
+  openEdit(row: PackageStockRow): void {
+    this.addOpen.set(false);
+    this.edit.set(null);
+    this.pendingPhoto.set(null);
+    this.photoRemove.set(false);
+    this.err.set('');
+    this.msg.set('');
+    this.editor.set({
+      id: row.id,
+      name: row.name,
+      kind: row.kind,
+      price: row.avgCost,
+      hasPhoto: row.hasPhoto,
+      photoAt: row.photoAt,
+      qty: row.qty,
+    });
+  }
+
+  closeEditor(): void {
+    this.editor.set(null);
+    this.pendingPhoto.set(null);
+    this.photoRemove.set(false);
+    this.err.set('');
+  }
+
+  setEditorName(value: string): void {
+    this.editor.update((e) => (e ? { ...e, name: value } : e));
+  }
+
+  setEditorKind(value: string): void {
+    this.editor.update((e) => (e ? { ...e, kind: value } : e));
+  }
+
+  setEditorPrice(value: unknown): void {
+    this.editor.update((e) => (e ? { ...e, price: Math.max(0, Number(value) || 0) } : e));
+  }
+
+  editorPhotoUrl(): string | null {
+    const e = this.editor();
+    if (!e) return null;
+    const pending = this.pendingPhoto();
+    if (pending) return pending.preview;
+    if (this.photoRemove() || !e.hasPhoto) return null;
+    return this.api.packagePhotoUrl(e.id, e.photoAt);
+  }
+
+  removeEditorPhoto(): void {
+    this.pendingPhoto.set(null);
+    this.photoRemove.set(true);
+  }
+
+  async onPhotoPick(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      this.err.set('Выберите изображение');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      this.err.set('Фото больше 15 МБ');
+      return;
+    }
+    this.photoReading.set(true);
+    this.err.set('');
+    try {
+      const photo = await this.shrinkPhoto(file);
+      this.pendingPhoto.set(photo);
+      this.photoRemove.set(false);
+    } catch {
+      this.err.set('Не удалось прочитать фото');
+    } finally {
+      this.photoReading.set(false);
+    }
+  }
+
+  saveEdit(): void {
+    const e = this.editor();
+    if (!e || this.saveBusy()) return;
+    const name = e.name.trim();
+    if (!name) {
+      this.err.set('Введите название тары');
+      return;
+    }
+    if (!Number.isFinite(e.price) || e.price < 0) {
+      this.err.set('Цена тары не может быть отрицательной');
+      return;
+    }
+    this.saveBusy.set(true);
+    this.err.set('');
+    this.msg.set('');
+    this.api.patchPackage$(e.id, { name, kind: e.kind, price: e.price }).subscribe({
+      next: () => this.savePhoto(e),
+      error: (err) => {
+        this.saveBusy.set(false);
+        this.err.set(httpErr(err));
+      },
+    });
+  }
+
+  private savePhoto(e: TareEditor): void {
+    const pending = this.pendingPhoto();
+    if (pending) {
+      this.api.uploadPackagePhoto$(e.id, pending.base64, pending.mime).subscribe({
+        next: () => this.finishEdit(),
+        error: (err) => {
+          this.saveBusy.set(false);
+          this.err.set(httpErr(err));
+        },
+      });
+      return;
+    }
+    if (this.photoRemove() && e.hasPhoto) {
+      this.api.deletePackagePhoto$(e.id).subscribe({
+        next: () => this.finishEdit(),
+        error: (err) => {
+          this.saveBusy.set(false);
+          this.err.set(httpErr(err));
+        },
+      });
+      return;
+    }
+    this.finishEdit();
+  }
+
+  private finishEdit(): void {
+    this.saveBusy.set(false);
+    this.editor.set(null);
+    this.pendingPhoto.set(null);
+    this.photoRemove.set(false);
+    this.msg.set('Тара сохранена');
+    this.load();
+  }
+
+  /** Уменьшает фото до 800px по длинной стороне и переводит в jpeg. */
+  private shrinkPhoto(file: File): Promise<PendingPhoto> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error);
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('image'));
+        img.onload = () => {
+          const max = 800;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const width = Math.max(1, Math.round(img.width * scale));
+          const height = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('canvas'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const preview = canvas.toDataURL('image/jpeg', 0.85);
+          const base64 = preview.split(',')[1] ?? '';
+          if (!base64) {
+            reject(new Error('empty'));
+            return;
+          }
+          resolve({ base64, mime: 'image/jpeg', preview });
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   start(row: PackageStockRow, mode: MoveMode): void {
+    this.editor.set(null);
     this.err.set('');
     this.msg.set('');
     this.edit.set({

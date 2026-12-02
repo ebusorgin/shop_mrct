@@ -241,6 +241,10 @@ create table if not exists packages (
 alter table packages add column if not exists qty numeric not null default 0;
 alter table packages add column if not exists avg_cost numeric not null default 0;
 alter table packages add column if not exists updated_at timestamptz not null default now();
+-- Фото тары правится вручную в настройках; цена тары живёт в avg_cost.
+alter table packages add column if not exists photo_mime text;
+alter table packages add column if not exists photo_data bytea;
+alter table packages add column if not exists photo_at timestamptz;
 
 -- Движения тары: приход, списание и корректировка.
 create table if not exists package_movements (
@@ -1169,8 +1173,11 @@ comment on column product_nodes.loss_pct is 'Потери на связи, %.';
 comment on column packages.name is 'Название тары (банка, крышка, пакет).';
 comment on column packages.kind is 'Вид тары: jar, lid, bag, container, other.';
 comment on column packages.qty is 'Остаток тары, шт.';
-comment on column packages.avg_cost is 'Средневзвешенная себестоимость одной штуки.';
+comment on column packages.avg_cost is 'Средневзвешенная себестоимость одной штуки (правится в настройках).';
 comment on column packages.updated_at is 'Когда остаток тары менялся.';
+comment on column packages.photo_mime is 'MIME-тип фото тары.';
+comment on column packages.photo_data is 'Фото тары, байты в БД.';
+comment on column packages.photo_at is 'Когда фото тары обновлялось.';
 comment on column product_skus.product_id is 'Рецептура (products.id).';
 comment on column product_skus.name is 'Название варианта.';
 comment on column product_skus.qty_base is 'Размер фасовки в базовой единице рецептуры (г/мл/шт).';

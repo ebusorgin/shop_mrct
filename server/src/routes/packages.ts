@@ -8,6 +8,7 @@ export const packagesRouter = Router();
 
 const TYPES: PackageMovementType[] = ['receipt', 'writeoff', 'adjustment'];
 const KINDS = ['jar', 'lid', 'bag', 'container', 'other'];
+const PHOTO_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 /** Новая позиция тары. */
 packagesRouter.post(
@@ -82,11 +83,144 @@ packagesRouter.get(
               qty::float8 as qty,
               avg_cost::float8 as "avgCost",
               (qty * avg_cost)::float8 as value,
+              (photo_data is not null) as "hasPhoto",
+              to_char(photo_at, 'YYYY-MM-DD HH24:MI:SS') as "photoAt",
               to_char(updated_at, 'YYYY-MM-DD HH24:MI') as "updatedAt"
          from packages
         order by kind, name`
     );
     res.json(rows);
+  })
+);
+
+/** Фото тары: отдаём байты из БД (как у накладных). */
+packagesRouter.get(
+  '/:id/photo',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id тары');
+    const { rows } = await pool.query(
+      'select photo_data, photo_mime from packages where id = $1',
+      [id]
+    );
+    if (!rows.length) throw new ApiError(404, 'Тара не найдена');
+    if (!rows[0].photo_data) throw new ApiError(404, 'У тары нет фото');
+    res.setHeader('Content-Type', rows[0].photo_mime || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.send(rows[0].photo_data);
+  })
+);
+
+/** Загрузить или заменить фото тары (base64 из клиента, сжатое до разумного размера). */
+packagesRouter.post(
+  '/:id/photo',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id тары');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const mime = typeof body.mime === 'string' ? body.mime.toLowerCase() : '';
+    if (!PHOTO_MIMES.includes(mime)) throw new ApiError(400, 'Фото: png, jpg, webp или gif');
+    const base64 = typeof body.base64 === 'string' ? body.base64 : '';
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length < 100) throw new ApiError(400, 'Фото пустое');
+    if (buf.length > 5 * 1024 * 1024) throw new ApiError(400, 'Фото больше 5 МБ');
+    await tx(async (client) => {
+      const { rows } = await client.query(
+        'update packages set photo_data = $1, photo_mime = $2, photo_at = now() where id = $3 returning name',
+        [buf, mime, id]
+      );
+      if (!rows.length) throw new ApiError(404, 'Тара не найдена');
+      await auditTx(client, req.user, {
+        action: 'update',
+        entity: 'stock',
+        entityId: id,
+        title: `Тара «${rows[0].name}» · фото`,
+        details: { mime, bytes: buf.length },
+      });
+    });
+    res.json({ ok: true });
+  })
+);
+
+/** Убрать фото тары. */
+packagesRouter.delete(
+  '/:id/photo',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id тары');
+    await tx(async (client) => {
+      const { rows } = await client.query(
+        'update packages set photo_data = null, photo_mime = null, photo_at = null where id = $1 returning name',
+        [id]
+      );
+      if (!rows.length) throw new ApiError(404, 'Тара не найдена');
+      await auditTx(client, req.user, {
+        action: 'update',
+        entity: 'stock',
+        entityId: id,
+        title: `Тара «${rows[0].name}» · фото удалено`,
+      });
+    });
+    res.json({ ok: true });
+  })
+);
+
+/** Правка тары: название, вид и цена за штуку (пересчитывает себестоимость остатка). */
+packagesRouter.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id тары');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const has = (field: string) => Object.prototype.hasOwnProperty.call(body, field);
+    const hasName = has('name');
+    const hasKind = has('kind');
+    const hasPrice = has('price');
+    if (!hasName && !hasKind && !hasPrice) throw new ApiError(400, 'Нечего сохранять');
+    await tx(async (client) => {
+      const { rows } = await client.query(
+        'select name, kind, avg_cost::float8 as avg_cost from packages where id = $1',
+        [id]
+      );
+      if (!rows.length) throw new ApiError(404, 'Тара не найдена');
+      const cur = rows[0];
+      let name: string = cur.name;
+      let kind: string = cur.kind;
+      let avgCost: number = Number(cur.avg_cost);
+      if (hasName) {
+        name = String(body.name ?? '').trim();
+        if (!name) throw new ApiError(400, 'Название тары не может быть пустым');
+      }
+      if (hasKind) {
+        kind = String(body.kind ?? '');
+        if (!KINDS.includes(kind)) throw new ApiError(400, 'Вид тары: jar, lid, bag, container или other');
+      }
+      if (hasPrice) {
+        avgCost = Number(body.price);
+        if (!Number.isFinite(avgCost) || avgCost < 0) {
+          throw new ApiError(400, 'Цена тары не может быть отрицательной');
+        }
+      }
+      try {
+        // Цена тары — это её себестоимость: остаток переоценивается целиком (qty × avg_cost).
+        await client.query('update packages set name = $1, kind = $2, avg_cost = $3 where id = $4', [
+          name, kind, avgCost, id,
+        ]);
+      } catch (e) {
+        if ((e as { code?: string }).code === '23505') {
+          throw new ApiError(409, 'Тара с таким названием уже есть');
+        }
+        throw e;
+      }
+      await auditTx(client, req.user, {
+        action: 'update',
+        entity: 'stock',
+        entityId: id,
+        title: `Тара «${name}»`,
+        details: { name, kind, avgCost },
+      });
+    });
+    res.json({ ok: true });
   })
 );
 

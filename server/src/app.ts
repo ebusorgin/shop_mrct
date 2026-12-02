@@ -33,6 +33,8 @@ export function createApp(): express.Express {
   app.use(cors());
   // импорт файлов: пакет base64-фото накладной (до ~24 МБ байт + ~33% на base64) — свой парсер до общего лимита
   app.use('/api/import', express.json({ limit: '80mb' }));
+  // фото тары приходит base64 из настроек — свой лимит до общего парсера
+  app.use('/api/packages', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   // версия qodercli видна снаружи: регрессии CLI ломают чтение фото в «Умном приходе»

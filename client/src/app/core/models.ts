@@ -1314,8 +1314,11 @@ export interface PackageStockRow {
   name: string;
   kind: string;
   qty: number;
+  /** Себестоимость одной штуки; правится в настройках как цена тары. */
   avgCost: number;
   value: number;
+  hasPhoto: boolean;
+  photoAt: string | null;
   updatedAt: string | null;
 }
 

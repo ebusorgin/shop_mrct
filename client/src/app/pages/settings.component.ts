@@ -15,6 +15,7 @@ import { PickOption } from '../shared/picker.component';
 import { TabItem, TabStripComponent } from '../shared/tab-strip.component';
 import { AuditComponent } from './audit.component';
 import { QoderChatComponent } from './qoder-chat.component';
+import { TareStockComponent } from '../shared/tare-stock.component';
 
 interface DeliveryDay {
   date: string;
@@ -53,7 +54,7 @@ function isoDateLabel(value: string): string {
 }
 
 /** Разделы верхнего меню настроек. */
-type SettingsTab = 'delivery' | 'currency' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'excel' | 'labels' | 'audit';
+type SettingsTab = 'delivery' | 'currency' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
 
 /** Тот же признак, что считает сервер: чем именно дата покрыта правилом. */
 type RuleKind = 'week' | 'month' | 'both';
@@ -80,7 +81,7 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
 @Component({
   selector: 'app-settings',
   standalone: true,
-  imports: [CommonModule, FormsModule, TranslatePipe, PasswordFormComponent, TabStripComponent, AuditComponent, QoderChatComponent],
+  imports: [CommonModule, FormsModule, TranslatePipe, PasswordFormComponent, TabStripComponent, AuditComponent, QoderChatComponent, TareStockComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .cat-badge { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:8px; margin-right:8px; font-size:15px; line-height:1; vertical-align:middle; }
@@ -825,6 +826,16 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
       </div>
     </div>
 
+    <!-- ТАРА -->
+    <div id="settings-panel-tare" class="panel settings-section" role="tabpanel"
+         aria-labelledby="settings-tab-tare" [hidden]="settingsTab() !== 'tare'">
+      <h3>🫙 Тара</h3>
+      <div class="muted" style="font-size:12px; margin-bottom:10px">
+        Фото, цена и учёт тары: банки, крышки, пакеты, контейнеры. Правка карточки — кнопкой ✎ в строке.
+      </div>
+      @if (settingsTab() === 'tare') { <app-tare-stock /> }
+    </div>
+
     <!-- СИНХРОНИЗАЦИЯ EXCEL -->
     <div id="settings-panel-excel" class="panel settings-section" role="tabpanel"
          aria-labelledby="settings-tab-excel" [hidden]="settingsTab() !== 'excel'">
@@ -1078,6 +1089,7 @@ export class SettingsComponent implements OnInit {
     { id: 'qoder', label: 'Чат с Qoder', icon: '💬', buttonId: 'settings-tab-qoder', panelId: 'settings-panel-qoder' },
     { id: 'categories', label: 'Категории склада', icon: '📦', buttonId: 'settings-tab-categories', panelId: 'settings-panel-categories' },
     { id: 'catalogs', label: 'Каталоги продукции', icon: '🥗', buttonId: 'settings-tab-catalogs', panelId: 'settings-panel-catalogs' },
+    { id: 'tare', label: 'Тара', icon: '🫙', buttonId: 'settings-tab-tare', panelId: 'settings-panel-tare' },
     { id: 'excel', label: 'Синхронизация Excel', icon: '📄', buttonId: 'settings-tab-excel', panelId: 'settings-panel-excel' },
     { id: 'labels', label: 'Наклейки', icon: '🏷️', buttonId: 'settings-tab-labels', panelId: 'settings-panel-labels' },
     { id: 'audit', label: 'Аудит', icon: '📜', buttonId: 'settings-tab-audit', panelId: 'settings-panel-audit' },

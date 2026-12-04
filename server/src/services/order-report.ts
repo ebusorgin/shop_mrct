@@ -7,6 +7,7 @@
 import { pool } from '../db';
 import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
+import { packagingLabel, packagingWeight } from './packagings';
 
 export const VAT_RATE = 20;
 
@@ -104,6 +105,10 @@ interface ReportRow {
   cardName: string;
   cardNameEn: string;
   cardNameSr: string;
+  /** Название варианта фасовки (обычно размер: «500 г») — выводится рядом с названием позиции. */
+  packName: string | null;
+  /** Базовая единица рецептуры — для подписи фасовки, если у неё нет названия. */
+  unitCode: string;
   catalogId: number | null;
   catalogName: string | null;
   catalogColor: string | null;
@@ -179,6 +184,8 @@ export async function orderReport(
             coalesce(tc.name, pk.name) as "cardName",
             coalesce(nullif(tc.name_en, ''), tc.name) as "cardNameEn",
             coalesce(nullif(tc.name_sr, ''), '') as "cardNameSr",
+            pk.name as "packName",
+            u.code as "unitCode",
             tc.catalog_id as "catalogId",
             pc.name as "catalogName",
             pc.color as "catalogColor",
@@ -241,12 +248,15 @@ export async function orderReport(
     // Вес не зависит от базы цены: считаем по количеству упаковок и весу упаковки.
     // Объём переводим в кг условно 1 л = 1 кг; штучное без веса — 0.
     const weightKg = r.dimension === 'count' ? 0 : Math.round(r.qty * r.qtyBase) / 1000;
-    const name =
+    const cardName =
       lang === 'ru'
         ? r.cardName
         : lang === 'en'
           ? r.cardNameEn || r.cardName
           : r.cardNameSr || r.cardName;
+    // Фасовка рядом с названием позиции — как в каталоге заказов: «Салат · 500 г».
+    const packaging = r.packName?.trim() || packagingWeight(r.qtyBase, r.unitCode);
+    const name = packagingLabel(cardName, packaging);
     doc.lines.push({
       packagingId: r.packagingId,
       nodeId: r.nodeId,

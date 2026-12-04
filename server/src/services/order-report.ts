@@ -255,8 +255,10 @@ export async function orderReport(
           ? r.cardNameEn || r.cardName
           : r.cardNameSr || r.cardName;
     // Фасовка рядом с названием позиции — как в каталоге заказов: «Салат · 500 г».
+    // В бланке единица «г» у фасовки не нужна: выводим только размер — «Салат · 500».
     const packaging = r.packName?.trim() || packagingWeight(r.qtyBase, r.unitCode);
-    const name = packagingLabel(cardName, packaging);
+    const label = packagingLabel(cardName, packaging);
+    const name = label === cardName ? label : label.replace(/\s+г$/, '');
     doc.lines.push({
       packagingId: r.packagingId,
       nodeId: r.nodeId,

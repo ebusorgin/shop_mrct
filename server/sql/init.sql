@@ -813,6 +813,38 @@ create unique index if not exists supplier_item_codes_supplier_code_uq
   on supplier_item_codes (supplier_id, code) nulls not distinct;
 comment on table supplier_item_codes is 'Шифра поставщика -> товар склада: запоминается при проведении накладной и узнаёт позицию в следующих.';
 
+-- Словарь принятых строк поставщика: напечатанное название и шифра + как строка считалась
+-- (содержимое/штуки, фасовка). Заполняется при проведении накладной человеком; следующие
+-- накладные этого поставщика узнают строку и не просят проверять её повторно.
+create table if not exists supplier_line_memory (
+  id             serial primary key,
+  supplier_id    int not null references suppliers(id) on delete cascade,
+  alias          text not null,
+  alias_raw      text not null,
+  supplier_code  text,
+  product_id     int not null references materials(id) on delete cascade,
+  unit_code      text not null,
+  doc_unit       text,
+  count_as       text check (count_as in ('contents', 'pieces')),
+  -- фасовка в базовых единицах склада (г/мл/шт), а не как напечатана
+  pack_qty       numeric,
+  pack_unit      text,
+  base_unit      text,
+  vat_rate       numeric,
+  posted_count   int not null default 1,
+  last_posted_at timestamptz not null default now(),
+  last_posted_by int references users(id),
+  created_at     timestamptz not null default now()
+);
+create unique index if not exists supplier_line_memory_supplier_alias_uq
+  on supplier_line_memory (supplier_id, alias);
+create index if not exists supplier_line_memory_supplier_code_idx
+  on supplier_line_memory (supplier_id, (lower(btrim(supplier_code))));
+comment on table supplier_line_memory is 'Принятые человеком строки накладных по поставщику: товар, единица и фасовка; повторные строки узнаются без «проверьте».';
+comment on column supplier_line_memory.alias is 'Нормализованное напечатанное название строки (ключ словаря вместе с supplier_id).';
+comment on column supplier_line_memory.pack_qty is 'Фасовка одной закупочной упаковки в базовых единицах склада (г/мл/шт).';
+comment on column supplier_line_memory.posted_count is 'Сколько раз строку принимали у этого поставщика.';
+
 create index if not exists supplier_invoices_supplier_idx on supplier_invoices (supplier_id, doc_date);
 create index if not exists supplier_invoices_date_idx     on supplier_invoices (doc_date desc);
 

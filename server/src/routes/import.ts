@@ -22,6 +22,13 @@ import {
 import { CLI_VERSIONS_WITH_BROKEN_VISION, qoderCliVersion } from '../services/qoder-cli';
 import { classifyNewProduct, findLexEntry, lexIdentity, matchByMeaning } from '../services/product-lexicon';
 import { isPlaceholderSupplier, resolveOrCreateSupplier } from '../services/supplier-match';
+import {
+  decideMemoryTrust,
+  loadSupplierMemory,
+  rememberSupplierLines,
+  type AcceptedLine,
+  type Pack as MemoryPack,
+} from '../services/supplier-memory';
 import { assertCategoryId, defaultCategoryId } from '../services/categories';
 
 export const importRouter = Router();
@@ -268,6 +275,33 @@ function cleanDoubtText(s: string | null | undefined): string | null {
 }
 
 /**
+ * Фасовка, о которой сказала модель, в базовых единицах склада (г/мл/шт) — или null.
+ * Единица содержимого бывает и счётной — мультиупаковка («яйца 180/1»: в коробке 180 шт,
+ * пришли 2 коробки). Такую учитываем содержимым только когда в 1 закупочной единице >1 штуки;
+ * «1 шт = предмет» (per === 1) остаётся штуками, множиться не на что.
+ */
+export function linePackFrom(line: {
+  packQty?: number | null;
+  packUnit?: string | null;
+  baseUnit?: string | null;
+}): MemoryPack | null {
+  // фасовка, о которой сказала модель (в базовых единицах), либо null
+  const baseHint = line.baseUnit ? DOC_UNITS[normName(line.baseUnit)]?.code ?? null : null;
+  const packDu = line.packUnit ? DOC_UNITS[normName(line.packUnit)] : undefined;
+  const packFromUnit =
+    line.packQty != null && packDu
+      ? { code: packDu.code, per: roundQty(line.packQty * packDu.factor) }
+      : null;
+  return (
+    (packFromUnit && (packFromUnit.code !== 'шт' || packFromUnit.per > 1) ? packFromUnit : null) ??
+    // фасовку назвали, а единицу — нет: верим baseUnit модели (г/мл/шт), число считаем уже в ней
+    (line.packQty != null && baseHint && (baseHint !== 'шт' || line.packQty > 1)
+      ? { code: baseHint, per: roundQty(line.packQty) }
+      : null)
+  );
+}
+
+/**
  * Строка документа -> базовые единицы склада (г/мл/шт). Чистая функция — тестируется без GPT.
  * СМЫСЛ строки (что это за товар и в чём его класть) решает GPT: countAs + packQty/packUnit.
  * Здесь только арифметика, которая сохраняет деньги строки:
@@ -297,23 +331,7 @@ export function baseLine(
   let forecast = false;
   let doubt: string | null = cleanDoubtText(line.doubt);
 
-  // фасовка, о которой сказала модель (в базовых единицах), либо null
-  const baseHint = line.baseUnit ? DOC_UNITS[normName(line.baseUnit)]?.code ?? null : null;
-  const packDu = line.packUnit ? DOC_UNITS[normName(line.packUnit)] : undefined;
-  // фасовка, о которой сказала модель (в базовых единицах), либо null.
-  // Единица содержимого бывает и счётной — мультиупаковка («яйца 180/1»: в коробке 180 шт,
-  // пришли 2 коробки). Такую учитываем содержимым только когда в 1 закупочной единице >1 штуки;
-  // «1 шт = предмет» (per === 1) остаётся штуками, множиться не на что.
-  const packFromUnit =
-    line.packQty != null && packDu
-      ? { code: packDu.code, per: roundQty(line.packQty * packDu.factor) }
-      : null;
-  const pack =
-    (packFromUnit && (packFromUnit.code !== 'шт' || packFromUnit.per > 1) ? packFromUnit : null) ??
-    // фасовку назвали, а единицу — нет: верим baseUnit модели (г/мл/шт), число считаем уже в ней
-    (line.packQty != null && baseHint && (baseHint !== 'шт' || line.packQty > 1)
-      ? { code: baseHint, per: roundQty(line.packQty) }
-      : null);
+  const pack = linePackFrom(line);
 
   /** деньги строки: напечатанная сумма надёжнее, чем цена × количество из кривых колонок */
   const lineMoney = (): number | null => {
@@ -534,6 +552,7 @@ export async function refreshStoredMatches(result: unknown): Promise<unknown> {
   }
   const catalog = await loadCatalog();
   const codeMap = await loadSupplierCodeMap(r?.doc?.supplier, r?.doc?.supplierPib);
+  const memory = await loadSupplierMemory(r?.doc?.supplier, r?.doc?.supplierPib);
   let derivedDiscounts = 0;
   for (const it of pending) {
     // Скидка процентом в строке («% popusta na red»): модель могла её не вернуть,
@@ -577,11 +596,46 @@ export async function refreshStoredMatches(result: unknown): Promise<unknown> {
         if (typeof it.price !== 'number' || Math.abs((it.price as number) - p) > Math.abs(p) * 1e-6) it.price = p;
       }
     }
-    // Шифра поставщика — самый сильный признак: товар уже был проведён и одобрен.
+    // Шифра поставщика и память принятых строк — товар уже был проведён и одобрен.
     const code = typeof it.supplierCode === 'string' ? it.supplierCode.trim().toLowerCase() : '';
     const codeHit = code ? codeMap.get(code) : undefined;
+    const rawName = String(it.rawName);
+    // Память с фасовкой сильнее простой шифры. Старым снимкам без countAs/packQty
+    // доверяем по названию/шифре; разошедшаяся фасовка снимает доверие.
+    const mem = ((code ? memory.byCode.get(code) : undefined) ?? memory.byAlias.get(normName(rawName))) ?? null;
+    if (mem && (!codeHit || mem.productId === codeHit.productId)) {
+      const parsedPack = linePackFrom({
+        packQty: typeof it.packQty === 'number' ? it.packQty : null,
+        packUnit: typeof it.packUnit === 'string' ? it.packUnit : null,
+        baseUnit: typeof it.baseUnit === 'string' ? it.baseUnit : null,
+      });
+      const du = typeof it.docUnitPrinted === 'string' ? DOC_UNITS[normName(it.docUnitPrinted)] : undefined;
+      const weightLine = !!du && du.code !== 'шт';
+      const unitCompatible = !!du && (!weightLine || du.code === mem.unitCode);
+      const verdict = decideMemoryTrust(mem, parsedPack, weightLine, unitCompatible);
+      if (verdict.trusted) {
+        it.match = { productId: mem.productId, name: mem.name, unitCode: mem.unitCode, via: 'memory' };
+        it.trusted = true;
+        it.newHint = null;
+        it.candidates = [];
+        it.warnings = [];
+        it.doubt = null;
+        continue;
+      }
+      it.trusted = false;
+      if (verdict.mismatch) {
+        const { remembered, printed } = verdict.mismatch;
+        const note = `раньше у этого поставщика принимали фасовку ${trimNum(remembered.per)} ${remembered.code}, а в документе ${trimNum(printed.per)} ${printed.code} — проверьте`;
+        it.warnings = [...(Array.isArray(it.warnings) ? (it.warnings as unknown[]) : []), note];
+      }
+      if (codeHit || it.match) {
+        if (codeHit) it.match = { productId: codeHit.productId, name: codeHit.name, unitCode: codeHit.unitCode, via: 'code' };
+        continue;
+      }
+    }
     if (codeHit) {
       it.match = { productId: codeHit.productId, name: codeHit.name, unitCode: codeHit.unitCode, via: 'code' };
+      it.trusted = true;
       it.newHint = null;
       it.candidates = [];
       // строка проверена ранее тем же поставщиком — снимаем замечания старого снимка
@@ -590,7 +644,6 @@ export async function refreshStoredMatches(result: unknown): Promise<unknown> {
       continue;
     }
     if (it.match) continue; // уже сопоставлено сильно (имя/псевдоним/словарь)
-    const rawName = String(it.rawName);
     const meaning = matchByMeaning(rawName, catalog.products, catalog.byNormName, catalog.byAlias);
     if (meaning.match) {
       const p = meaning.match.product;
@@ -1501,6 +1554,8 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
       let clearedDoubts = 0;
       // Шифры этого поставщика из проведённых ранее накладных: товар узнаётся без текста.
       const supplierCodes = await loadSupplierCodeMap(doc.supplier, doc.supplierPib);
+      // Словарь принятых строк этого поставщика: товар и фасовка уже проверены человеком.
+      const supplierMemory = await loadSupplierMemory(doc.supplier, doc.supplierPib);
       // средние цены склада — чтобы поймать «4 грамма гречки за 392 динара»
       const stockCosts = await loadStockCosts();
 
@@ -1532,10 +1587,26 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
         it.name = String(it.name).replace(/^\s*\d{8,15}\s+/, '').replace(/\s+/g, ' ').trim();
         const meaning = matchByMeaning(it.name, catalog.products, catalog.byNormName, catalog.byAlias);
         const lex = findLexEntry(it.name);
-        let match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' } | null = null;
+        let match: {
+          productId: number;
+          name: string;
+          unitCode: string;
+          via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' | 'memory';
+        } | null = null;
         const supplierCode = typeof it.supplierCode === 'string' ? it.supplierCode.trim().toLowerCase() : '';
+        const du = it.unitCode ? DOC_UNITS[normName(it.unitCode)] : undefined;
         const codeHit = supplierCode ? supplierCodes.get(supplierCode) : undefined;
-        if (codeHit) {
+        // Память строки (шифра/название) — это принятая человеком строка с фасовкой,
+        // поэтому она сильнее простой шифры. Если память ведёт к другому товару,
+        // чем шифра поставщика, доверяем шифре.
+        const memCandidate =
+          (supplierCode ? supplierMemory.byCode.get(supplierCode) : undefined) ??
+          supplierMemory.byAlias.get(normName(it.name)) ??
+          null;
+        const mem = memCandidate && (!codeHit || memCandidate.productId === codeHit.productId) ? memCandidate : null;
+        if (mem) {
+          match = { productId: mem.productId, name: mem.name, unitCode: mem.unitCode, via: 'memory' };
+        } else if (codeHit) {
           // «Эта шифра у этого поставщика уже была проведена человеком — это тот товар».
           match = { productId: codeHit.productId, name: codeHit.name, unitCode: codeHit.unitCode, via: 'code' };
         } else if (meaning.match) {
@@ -1546,6 +1617,41 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
           const p = catalog.products.find((x) => x.id === it.productId)!;
           match = { productId: p.id, name: p.name, unitCode: p.unitCode, via: 'llm' };
         }
+
+        // Доверие к проверенной строке: товар и фасовка уже принимались у этого поставщика.
+        let trusted = match?.via === 'code';
+        let memNote: string | null = null;
+        let lineCountAs = it.countAs ?? null;
+        let linePackQty = it.packQty ?? null;
+        let linePackUnit = it.packUnit ?? null;
+        let lineBaseUnit = it.baseUnit ?? null;
+        if (mem) {
+          const weightLine = !!du && du.code !== 'шт';
+          const unitCompatible = !!du && (!weightLine || du.code === mem.unitCode);
+          const verdict = decideMemoryTrust(mem, linePackFrom(it), weightLine, unitCompatible);
+          if (verdict.trusted) trusted = true;
+          if (verdict.applyMemory) {
+            lineCountAs = mem.countAs;
+            linePackQty = mem.packQty;
+            linePackUnit = mem.packUnit;
+            lineBaseUnit = mem.baseUnit;
+          }
+          if (verdict.mismatch) {
+            // Даже шифра не спасает от изменившейся фасовки: показываем разницу и просим проверку.
+            trusted = false;
+            const { remembered, printed } = verdict.mismatch;
+            memNote =
+              `раньше у этого поставщика принимали фасовку ${trimNum(remembered.per)} ${remembered.code}, ` +
+              `а в документе ${trimNum(printed.per)} ${printed.code} — проверьте`;
+          }
+          // ставку, прочитанную неуверенно, восстанавливаем из проверенной карточки строки
+          if (trusted && (it.vatRate == null || it.vatInferred) && mem.vatRate != null) {
+            it.vatRate = mem.vatRate;
+            it.vatInferred = false;
+          }
+        }
+        // Память нашла товар, но фасовку не подтвердила — оставляем товар, снимаем ярлык «проверено».
+        if (match?.via === 'memory' && !trusted) match = { ...match, via: 'alias' };
 
         // Уверенное совпадение по имени/псевдониму/словарю сильнее догадок модели:
         // лишние варианты и сомнения по такой строке только мешают человеку.
@@ -1581,7 +1687,6 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
         const llmDoubt = confident ? null : it.doubt ?? null;
         if (confident && it.doubt) clearedDoubts++;
 
-        const du = it.unitCode ? DOC_UNITS[normName(it.unitCode)] : undefined;
         const conv = baseLine(
           {
             name: it.name,
@@ -1589,15 +1694,16 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
             qty: it.qty,
             price: it.price,
             lineSum: it.lineSum,
-            countAs: it.countAs ?? null,
-            packQty: it.packQty ?? null,
-            packUnit: it.packUnit ?? null,
-            baseUnit: it.baseUnit ?? null,
+            countAs: lineCountAs,
+            packQty: linePackQty,
+            packUnit: linePackUnit,
+            baseUnit: lineBaseUnit,
             doubt: llmDoubt,
           },
           { units: unitByCode, printed: du, productUnitCode: match?.unitCode ?? null, productConv: match ? convByProduct.get(match.productId) ?? null : null }
         );
         const itemNotes = conv.notes.map((n) => stripLineName(n, it.name));
+        if (memNote) itemNotes.push(memNote);
         const doubtText = (conv.doubt ?? '').replace(/^(?:GPT|ИИ|Склад|Товаровед|Каталог|Распознавание|Сверка):\s*/i, '').trim();
         if (it.qty == null && !conv.forecast) itemNotes.push('количество не прочитано — укажите вручную');
         if (it.unitCode && !du) itemNotes.push(`единица «${it.unitCode}» не распознана — укажите базовую (г/мл/шт) и проверьте количество`);
@@ -1644,10 +1750,16 @@ export async function runInvoiceParseCli(input: ParseCliRunInput): Promise<Recor
           docPricePrinted: it.price ?? null,
           docLineGross: it.lineGross ?? null,
           qtyForecast: conv.forecast,
-          // шифра поставщика — товар уже проведён и одобрен человеком: замечаний и
-          // «сверьте с фото» по такой строке не показываем, только если не хватает цифр
-          doubt: match?.via === 'code' ? null : conv.doubt,
-          warnings: match?.via === 'code' ? [] : itemNotes.filter((n) => n && n !== doubtText),
+          // шифра/память поставщика — строку уже принимали и проверяли: повторно
+          // «сверьте с фото» не показываем, но нехватку цифр клиент всё равно подсветит
+          trusted,
+          doubt: trusted ? null : conv.doubt,
+          warnings: trusted ? [] : itemNotes.filter((n) => n && n !== doubtText),
+          // как строка считалась — при приёме сохраним это в словарь поставщика
+          countAs: lineCountAs,
+          packQty: linePackQty,
+          packUnit: linePackUnit,
+          baseUnit: lineBaseUnit,
           price: conv.price,
           vatRate: it.vatRate ? it.vatRate : null,
           vatInferred: !!it.vatInferred,
@@ -2348,6 +2460,15 @@ export interface ConfirmImportItem {
   price: number | null;
   vatRate: number | null;
   productId?: number | null;
+  /** Как строка считалась при разборе — сохраняем в словарь поставщика. */
+  countAs?: 'contents' | 'pieces' | null;
+  packQty?: number | null;
+  packUnit?: string | null;
+  baseUnit?: string | null;
+  docUnit?: string | null;
+  /** Напечатанное число упаковок — по нему восстанавливается фасовка старых снимков. */
+  docQty?: number | null;
+  supplierCode?: string | null;
   create?: { name?: string; categoryId?: number; unitId?: number } | null;
 }
 
@@ -2383,6 +2504,10 @@ export interface ConfirmImportResult {
 export async function confirmImport(input: ConfirmImportInput, actor: Actor, runTx: typeof tx = tx): Promise<ConfirmImportResult> {
   const { number, supplier, docDate, fileName, storedFile, fileBuf, fileMime, currency, supplierPib, docTotals, items: rawItems } = input;
   const extraFiles = input.extraFiles ?? [];
+  // Поставщик обязателен: приход без продавца нельзя ни учесть, ни вернуть поставщику.
+  if (isPlaceholderSupplier(supplier)) {
+    throw new ApiError(400, 'Не выбран поставщик — выберите его из справочника, без продавца накладную принимать нельзя');
+  }
   return runTx(async (client) => {
     const created: { id: number; name: string }[] = [];
     let aliasesSaved = 0;
@@ -2411,6 +2536,7 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
       }
     }
     const items: { productId: number; qty: number; unitId: number; price: number | null; vatRate: number | null }[] = [];
+    const memoryLines: AcceptedLine[] = [];
 
     for (const raw of rawItems) {
       const rawName = reqStr(raw, 'rawName');
@@ -2418,6 +2544,19 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
       const unitId = reqNum(raw, 'unitId');
       const price = optNum(raw, 'price');
       const vatRate = optNum(raw, 'vatRate'); // ставка PDV в % или null
+      const countAs = raw.countAs === 'contents' || raw.countAs === 'pieces' ? raw.countAs : null;
+      const docUnit = typeof raw.docUnit === 'string' ? raw.docUnit.trim() : '';
+      const docQty = optNum(raw, 'docQty');
+      // «Содержимое» сохраняем уже в базовых единицах — сравнение с новым документом
+      // не зависит от того, как модель написала единицу фасовки.
+      let acceptedPack =
+        countAs === 'contents'
+          ? linePackFrom({
+              packQty: optNum(raw, 'packQty'),
+              packUnit: typeof raw.packUnit === 'string' ? raw.packUnit : null,
+              baseUnit: typeof raw.baseUnit === 'string' ? raw.baseUnit : null,
+            })
+          : null;
       let productId: number;
 
       const create = raw.create as { name?: string; categoryId?: number; unitId?: number } | null | undefined;
@@ -2448,7 +2587,19 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
       }
 
       // запоминаем написание из документа, если оно не совпадает с названием позиции
-      const { rows: pn } = await client.query('select name from materials where id = $1', [productId]);
+      const { rows: pn } = await client.query(
+        'select m.name, u.code as "unitCode" from materials m join units u on u.id = m.unit_id where m.id = $1',
+        [productId]
+      );
+      // Старые снимки не присылали packQty: для принятого «содержимого» восстанавливаем
+      // размер упаковки = количество на складе / число напечатанных упаковок.
+      if (countAs === 'contents' && !acceptedPack && docQty != null && docQty > 0 && docUnit) {
+        const du = DOC_UNITS[normName(docUnit)];
+        const packages = docQty * (du?.factor ?? 1);
+        const per = packages > 0 ? qty / packages : 0;
+        const unitCode = pn[0]?.unitCode as string | undefined;
+        if (per > 0 && unitCode) acceptedPack = { code: unitCode, per: roundQty(per) };
+      }
       const alias = normName(rawName);
       const supplierCode = typeof raw.supplierCode === 'string' ? raw.supplierCode.trim().slice(0, 60) : '';
       if (alias && alias !== normName(pn[0].name)) {
@@ -2490,7 +2641,28 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
         );
       }
 
+      // Словарь поставщика: что за товар и как считалась строка. Имя — ключ, шифра
+      // и фасовка — «уникальные черты», по которым узнаем её в следующих накладных.
+      if (alias && supplierId) {
+        memoryLines.push({
+          alias,
+          aliasRaw: rawName.trim(),
+          supplierCode: supplierCode || null,
+          productId,
+          countAs,
+          packQty: acceptedPack?.per ?? null,
+          packUnit: acceptedPack?.code ?? null,
+          baseUnit: acceptedPack?.code ?? null,
+          docUnit: typeof raw.docUnit === 'string' ? raw.docUnit.trim() || null : null,
+          vatRate,
+        });
+      }
+
       items.push({ productId, qty, unitId, price, vatRate });
+    }
+
+    if (supplierId && memoryLines.length) {
+      await rememberSupplierLines(client, supplierId, actor?.id ?? null, memoryLines);
     }
 
     // Напечатанные итоги документа — контрольная сумма прихода: не сходится — не проводим,

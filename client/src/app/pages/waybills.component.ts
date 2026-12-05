@@ -5,7 +5,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ApiService } from '../core/api.service';
 import { LogService } from '../core/log.service';
-import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, ImportDiscount, ImportJobSummary, ImportJobStatus } from '../core/models';
+import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, ImportDiscount, ImportJobSummary, ImportJobStatus, SupplierCard } from '../core/models';
 import { cents, fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, today, trim } from '../core/format';
 import { currencySymbol } from '../core/currency';
 
@@ -53,6 +53,13 @@ interface ImpDraft {
   via: string | null;         // name | alias | lexicon | code | llm
   /** Шифра поставщика из документа: «паспорт» товара у этого поставщика. */
   supplierCode: string | null;
+  /** Как строка считалась при разборе — вернётся на сервер при приёме (словарь поставщика). */
+  countAs: 'contents' | 'pieces' | null;
+  packQty: number | null;
+  packUnit: string | null;
+  baseUnit: string | null;
+  /** Строка проверена ранее — «проверить» не показываем (если фасовка не поменялась). */
+  trusted: boolean;
   candidates: { productId: number; name: string; sim?: number }[];
   newName: string;
   newCategoryId: number | null;
@@ -575,7 +582,9 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                     <span class="j-warn-count" [title]="'Замечаний: ' + j.warnings">{{ j.warnings }}</span>
                   }
                   <span [class]="'j-crit ' + j.critical"
-                        [title]="j.critical === 'high' ? 'Суммы не сходятся или разбор пустой — проверьте перед приёмом' : j.critical === 'medium' ? 'Есть замечания — проверьте перед приёмом' : 'Замечаний нет'">
+                        [title]="j.critical === 'high'
+                          ? (j.blocking ? 'Нельзя провести строк: ' + j.blocking + ' — не хватает веса или единицы' : 'Суммы не сходятся или разбор пустой — проверьте перед приёмом')
+                          : j.critical === 'medium' ? 'Есть замечания — проверьте перед приёмом' : 'Замечаний нет'">
                     {{ j.critical === 'high' ? 'критично' : j.critical === 'medium' ? 'внимание' : 'ок' }}
                   </span>
                 } @else {
@@ -842,7 +851,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
               <span class="sm-doc-ico">🧾</span>
               <div>
                 <b>{{ impNumber || 'Накладная без номера' }}</b>
-                <small>{{ impSupplier || 'поставщик не распознан' }}@if (impDate) { · {{ impDate }} }</small>
+                <small>{{ impSupplier || 'выберите поставщика' }}@if (impDate) { · {{ impDate }} }</small>
               </div>
             </div>
             <div class="sm-passport-tools">
@@ -874,7 +883,10 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
           <div class="sm-fields">
             <label class="f">Номер<input [(ngModel)]="impNumber" /></label>
             <label class="f">Дата<input type="date" [(ngModel)]="impDate" /></label>
-            <label class="f f-full">Поставщик<input [(ngModel)]="impSupplier" /></label>
+            <label class="f f-full">Поставщик *<select [(ngModel)]="impSupplier" required aria-label="Поставщик">
+              <option value="">— выберите поставщика —</option>
+              @for (s of supplierOptions(); track s) { <option [value]="s">{{ s }}</option> }
+            </select></label>
             <div class="sm-docnums">
               <label class="f">нетто в документе<input class="mini" type="number" step="any" [(ngModel)]="impDocNet" aria-label="Нетто в документе" /></label>
               <label class="f">PDV в документе<input class="mini" type="number" step="any" [(ngModel)]="impDocVat" aria-label="PDV в документе" /></label>
@@ -947,7 +959,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                 <div class="rc-chips">
                   <span class="rc-state" [class]="'st-' + stt.key"><i></i>{{ stt.label }}</span>
                   @if (it.mode === 'match' && it.via) { <span class="rc-tag">{{ viaLabel(it.via) }}</span> }
-                  @if (it.qtyForecast && !isCodeTrusted(it)) {
+                  @if (it.qtyForecast && !isTrusted(it)) {
                     <span class="rc-tag amber" title="ИИ решил, что позицию класть на склад содержимым (упаковки -> г/мл): количество и цена пересчитаны, сумма строки не изменилась">пересчёт по фасовке</span>
                   }
                   @if (it.discount; as dsc) {
@@ -1022,8 +1034,8 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                     <input type="number" step="any" [(ngModel)]="it.lineSum" (ngModelChange)="onSumEdit(it)" aria-label="Сумма строки в документе" title="Сумма строки без PDV — деньги этой позиции. Правится вместе с ценой: меняете сумму — пересчитается цена, меняете цену — пересчитается сумма" />
                     <span class="rc-cur">{{ cur() }}</span>
                   </span>
-                  <small class="rc-hint" [class.bad]="lineMismatch(it) && !isCodeTrusted(it)">
-                    @if (lineMismatch(it) && !isCodeTrusted(it)) { не сходится с документом — сверьте с фото }
+                  <small class="rc-hint" [class.bad]="lineMismatch(it) && !isTrusted(it)">
+                    @if (lineMismatch(it) && !isTrusted(it)) { не сходится с документом — сверьте с фото }
                     @else if (it.lineSumPrinted) { как напечатано{{ it.discount ? ', скидка уже вычтена' : '' }} }
                     @else { собрано из Кол × Цена }
                   </small>
@@ -1036,8 +1048,8 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                     <span class="rc-cur">%</span>
                   </span>
                   <small class="rc-hint">
-                    @if (it.vatSuspect && !isCodeTrusted(it)) { ⚠ прочитан неуверенно — сверьте с фото }
-                    @else if (it.vatInferred && !isCodeTrusted(it)) { ⚠ выведен по итогам — проверьте ставку }
+                    @if (it.vatSuspect && !isTrusted(it)) { ⚠ прочитан неуверенно — сверьте с фото }
+                    @else if (it.vatInferred && !isTrusted(it)) { ⚠ выведен по итогам — проверьте ставку }
                     @else if (it.vatRate) { +{{ trim(c((it.qty ?? 0) * (it.price ?? 0) * it.vatRate / 100)) }} {{ cur() }} к нетто }
                     @else { без налога }
                   </small>
@@ -1115,7 +1127,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
               </div>
             </div>
 
-            @if ((it.warnings.length || it.doubt) && !isCodeTrusted(it)) {
+            @if ((it.warnings.length || it.doubt) && !isTrusted(it)) {
               <div class="rc-notes" aria-label="Замечания по строке">
                 @if (it.doubt) { <div class="rc-note">🤖 {{ it.doubt }}</div> }
                 @for (w of it.warnings; track $index) { <div class="rc-note">⚠ {{ w }}</div> }
@@ -1328,6 +1340,7 @@ export class WaybillsComponent implements OnInit {
   ngOnInit(): void {
     this.reload();
     this.loadJobs();
+    this.loadSuppliers();
     this.destroyRef.onDestroy(() => {
       clearTimeout(this.autoTimer);
       if (this.jobsTimer) clearTimeout(this.jobsTimer);
@@ -1364,6 +1377,17 @@ export class WaybillsComponent implements OnInit {
       next: (v) => this.list.set(v),
       error: (e) => this.err.set(httpErr(e)),
     });
+  }
+
+  private loadSuppliers(): void {
+    this.api.suppliers$().subscribe((s) => this.suppliers.set(s));
+  }
+
+  /** Варианты select «Поставщик»: справочник + распознанное имя, если его ещё нет в списке. */
+  supplierOptions(): string[] {
+    const names = this.suppliers().map((s) => s.name);
+    const cur = this.impSupplier.trim();
+    return cur && !names.includes(cur) ? [cur, ...names] : names;
   }
 
   addItem(): void {
@@ -1449,6 +1473,8 @@ export class WaybillsComponent implements OnInit {
   confirmErr = signal('');
   impNumber = '';
   impSupplier = '';
+  /** Справочник поставщиков для выбора в карточке разбора — не даём проводить без продавца. */
+  suppliers = signal<SupplierCard[]>([]);
   impDate = today();
   /** Напечатанные итоги документа: взяты из накладной, значит тоже правятся руками — ИИ мог ошибиться в цифре. */
   impDocNet: number | null = null;
@@ -1834,6 +1860,7 @@ export class WaybillsComponent implements OnInit {
     const items = this.impItems();
     return (
       !!this.impNumber.trim() &&
+      !!this.impSupplier.trim() &&
       items.length > 0 &&
       // напечатанные итоги — контрольная сумма прихода: не сходятся — приходовать нельзя
       (!this.docHasTotals() || this.docSumsOk()) &&
@@ -1856,6 +1883,7 @@ export class WaybillsComponent implements OnInit {
       );
     }
     if (!this.impNumber.trim()) out.push('не заполнен номер накладной');
+    if (!this.impSupplier.trim()) out.push('не выбран поставщик — укажите его в шапке разбора');
     const bad: string[] = [];
     this.impItems().forEach((i, idx) => {
       const what =
@@ -2069,6 +2097,7 @@ export class WaybillsComponent implements OnInit {
         this.pendFiles.set([]);
         this.extrasPreview.set([]);
         this.curLb.set(null);
+        this.loadSuppliers();
         this.impNumber = r.doc.number ?? '';
         this.impSupplier = r.doc.supplier ?? '';
         this.impDate = r.doc.date ?? today();
@@ -2163,6 +2192,8 @@ export class WaybillsComponent implements OnInit {
           this.parsed.set(r);
           this.discNotes.set([]); // разбор новый — заметки про учёт скидок из прежнего больше не актуальны
           this.extrasPreview.set(list.slice(1).map((f) => f.dataUrl));
+          // разбор мог завести нового поставщика — обновляем варианты выбора
+          this.loadSuppliers();
           // lightbox не открываем (curLb остаётся null) — сразу виден распознанный список, фото доступно по клику на миниатюру
           this.impNumber = r.doc.number ?? '';
           this.impSupplier = r.doc.supplier ?? '';
@@ -2236,6 +2267,11 @@ export class WaybillsComponent implements OnInit {
       pickCat: pickedCategory,
       via: it.match?.via ?? null,
       supplierCode: it.supplierCode ?? null,
+      countAs: it.countAs ?? null,
+      packQty: it.packQty ?? null,
+      packUnit: it.packUnit ?? null,
+      baseUnit: it.baseUnit ?? null,
+      trusted: it.trusted !== false,
       candidates: it.candidates,
       newName: it.newHint?.name ?? it.rawName,
       newCategoryId: it.newHint?.categoryId ?? this.defaultCategoryId(),
@@ -2383,8 +2419,10 @@ export class WaybillsComponent implements OnInit {
   }
 
   viaLabel(via: string): string {
-    return via === 'code'
-      ? '🏷 шифра поставщика — проверено ранее'
+    return via === 'memory'
+      ? '✅ уже принимали у этого поставщика'
+      : via === 'code'
+        ? '🏷 шифра поставщика — проверено ранее'
       : via === 'alias'
         ? '🔖 найдено по псевдониму'
         : via === 'lexicon'
@@ -2427,15 +2465,15 @@ export class WaybillsComponent implements OnInit {
     return out;
   }
 
-  /** Строка узнана по шифре поставщика: товар и фасовка уже проверялись человеком при проведении. */
-  isCodeTrusted(it: ImpDraft): boolean {
-    return it.mode === 'match' && it.via === 'code';
+  /** Строка уже проверялась человеком: шифра поставщика или словарь принятых строк. */
+  isTrusted(it: ImpDraft): boolean {
+    return it.mode === 'match' && (it.via === 'code' || it.via === 'memory') && it.trusted;
   }
 
   /** Почему строку стоит проверить по фото — даже если она формально заполнена. */
   lineFlags(it: ImpDraft): string[] {
-    // шифра поставщика — проверено ранее: повторно гонять человека по фото не нужно
-    if (this.isCodeTrusted(it)) return [];
+    // шифра/словарь поставщика — проверено ранее: повторно гонять человека по фото не нужно
+    if (this.isTrusted(it)) return [];
     const f: string[] = [];
     if (it.vatSuspect) f.push('PDV прочитан неуверенно');
     if (it.vatInferred) f.push('PDV выведен по итогам документа');
@@ -2451,13 +2489,14 @@ export class WaybillsComponent implements OnInit {
     if (missing.length) {
       return { key: 'fix', label: 'нужно дополнить', hint: `Дополните: ${missing.join(', ')}` };
     }
-    if (this.isCodeTrusted(it)) {
+    if (this.isTrusted(it)) {
       const product = this.products().find((p) => p.id === it.productId);
-      const code = it.supplierCode ? `шифра ${it.supplierCode} · ` : '';
+      const code = it.via === 'code' && it.supplierCode ? `шифра ${it.supplierCode} · ` : '';
+      const why = it.via === 'memory' ? 'уже принимали у этого поставщика' : 'товар проверялся ранее';
       return {
         key: 'ready',
         label: 'готово',
-        hint: `${code}товар проверялся ранее · на склад: «${product?.name ?? '—'}» · ${fmtQty(it.qty ?? 0, this.unitCodeOf(it.unitId))}`,
+        hint: `${code}${why} · на склад: «${product?.name ?? '—'}» · ${fmtQty(it.qty ?? 0, this.unitCodeOf(it.unitId))}`,
       };
     }
     const flags = this.lineFlags(it);
@@ -2763,19 +2802,33 @@ export class WaybillsComponent implements OnInit {
       docTotalNet: this.impDocNet,
       docTotalVat: this.impDocVat,
       docTotalGross: this.impDocGross,
-      items: this.impItems().map((i) => ({
-        rawName: i.rawName,
-        supplierCode: i.supplierCode ?? null,
-        qty: i.qty,
-        unitId: i.unitId,
-        price: i.price ?? 0,
-        vatRate: i.vatRate ?? null,
-        productId: i.mode === 'match' ? i.productId : null,
-        create:
-          i.mode === 'create'
-            ? { name: i.newName.trim(), categoryId: i.newCategoryId ?? this.defaultCategoryId(), unitId: i.newUnitId }
-            : null,
-      })),
+      items: this.impItems().map((i) => {
+        // Фасовку запоминаем только если количество не правили: ручная правка — это
+        // другая интерпретация, и старое правило нельзя применять к ней молча.
+        const keepPack = i.qty != null && i.orig.qty != null && Math.abs(i.qty - i.orig.qty) < 1e-9;
+        // Старые снимки не хранили countAs: строка, пересчитанная по фасовке, всё равно
+        // была принята как «содержимое» — сервер восстановит размер упаковки из количеств.
+        const countAs = i.countAs ?? (i.qtyForecast ? 'contents' : null);
+        return {
+          rawName: i.rawName,
+          supplierCode: i.supplierCode ?? null,
+          qty: i.qty,
+          unitId: i.unitId,
+          price: i.price ?? 0,
+          vatRate: i.vatRate ?? null,
+          docUnit: i.docUnitPrinted ?? null,
+          docQty: i.docQtyPrinted ?? null,
+          countAs: keepPack ? countAs : null,
+          packQty: keepPack ? i.packQty : null,
+          packUnit: keepPack ? i.packUnit : null,
+          baseUnit: keepPack ? i.baseUnit : null,
+          productId: i.mode === 'match' ? i.productId : null,
+          create:
+            i.mode === 'create'
+              ? { name: i.newName.trim(), categoryId: i.newCategoryId ?? this.defaultCategoryId(), unitId: i.newUnitId }
+              : null,
+        };
+      }),
     };
     const job = this.jobId();
     const req$ = job != null ? this.api.importJobConfirm$(job, body) : this.api.importConfirm$(body);

@@ -143,6 +143,13 @@ export interface ImportItem {
   lineSumPrinted?: boolean;
   /** Шифра/артикул поставщика (METRO Šifra) — по ней скидка POPUST находит свою строку. */
   supplierCode?: string | null;
+  /** Как строка считалась при разборе — уходит обратно при приёме в словарь поставщика. */
+  countAs?: 'contents' | 'pieces' | null;
+  packQty?: number | null;
+  packUnit?: string | null;
+  baseUnit?: string | null;
+  /** Строка проверена ранее этим поставщиком (шифра/словарь) — повторно не проверяем. */
+  trusted?: boolean;
   /** Сумма строки с PDV, как напечатана — по ней выводится ставка, если колонки ставки нет. */
   docLineGross?: number | null;
   /** Скидка на этот товар из отдельной строки POPUST — уже вычтена из lineSum и цены. */
@@ -154,7 +161,7 @@ export interface ImportItem {
     vatRate: number | null;
     reason: string | null;
   } | null;
-  match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' } | null;
+  match: { productId: number; name: string; unitCode: string; via: 'name' | 'alias' | 'llm' | 'lexicon' | 'code' | 'memory' } | null;
   candidates: { productId: number; name: string; sim: number }[];
   newHint: { name: string; categoryId: number } | null;
 }
@@ -250,7 +257,9 @@ export interface ImportJobSummary {
   matched: number;
   /** Всего замечаний разбора: документ + строки. */
   warnings: number;
-  /** Критичность проверки: суммы не сходятся / есть замечания / всё чисто. */
+  /** Строки, которые нельзя провести без правки: нет веса/единицы и т.п. */
+  blocking?: number;
+  /** Критичность проверки: нельзя провести/суммы не сходятся / есть замечания / всё чисто. */
   critical: 'high' | 'medium' | 'low' | null;
 }
 

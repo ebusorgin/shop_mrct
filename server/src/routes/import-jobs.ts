@@ -145,6 +145,17 @@ importJobsRouter.get(
                 + coalesce((select sum(jsonb_array_length(coalesce(e->'warnings', '[]'::jsonb)))
                               from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e
                              where coalesce(e->'match'->>'via', '') <> 'code'), 0) as warnings,
+              -- Строки, которые нельзя провести без правки: нет количества/единицы,
+              -- требуют полного веса (товар весовой, документ в штуках) или единица не распознана.
+              coalesce((select count(*)
+                          from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e
+                         where coalesce((e->>'qty')::float8, 0) <= 0
+                            or (e->>'unitId') is null
+                            or coalesce(e->>'doubt', '') ilike '%полный вес%'
+                            or exists (select 1
+                                         from jsonb_array_elements_text(coalesce(e->'warnings', '[]'::jsonb)) w
+                                        where w ilike '%приход не пройдёт%' or w ilike '%не распознана%')
+                       ), 0)::int as blocking,
               coalesce((select sum(coalesce((e->>'lineSum')::float8, 0))
                           from jsonb_array_elements(coalesce(j.result->'items', '[]'::jsonb)) e), 0)::float8 as "linesSum"
          from import_jobs j
@@ -154,13 +165,15 @@ importJobsRouter.get(
         limit $1`,
       [limit]
     );
-    // Критичность считаем здесь: «критично» — суммы не сходятся или разбор пустой;
-    // «внимание» — есть замечания либо не напечатан итог; «ок» — сверять нечего.
+    // Критичность считаем здесь: «критично» — разбор пустой, суммы не сходятся или есть
+    // строки, которые нельзя провести (не хватает веса/единицы); «внимание» — прочие
+    // замечания; «ок» — сверять нечего.
     res.json(
       rows.map((r: {
         status: JobStatus;
         items: number;
         warnings: number;
+        blocking: number;
         totalSum: number | null;
         linesSum: number | null;
       }) => {
@@ -169,10 +182,12 @@ importJobsRouter.get(
         else if (r.status === 'parsed' || r.status === 'posted') {
           const items = Number(r.items ?? 0);
           const warnings = Number(r.warnings ?? 0);
+          const blocking = Number(r.blocking ?? 0);
           const total = r.totalSum == null ? null : Number(r.totalSum);
           const sum = Number(r.linesSum ?? 0);
           const tol = total != null ? Math.max(1, Math.abs(total) * 0.005) : 0;
           if (items === 0) critical = 'high';
+          else if (blocking > 0) critical = 'high';
           else if (total != null && Math.abs(sum - total) > tol) critical = 'high';
           // «внимание» — только когда замечания реально есть; отсутствие напечатанного
           // итога само по себе замечанием не считаем (иначе в колонке «Замечания» 0 и «внимание»)

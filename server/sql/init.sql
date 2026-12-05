@@ -854,6 +854,28 @@ insert into suppliers (code, name, legal_name, address, pib, mb, phone, fax, ema
   ('metro', 'METRO', 'METRO CASH & CARRY d.o.o. Beograd', 'Distributivni centar 20, Autoput za Novi Sad 120, 11080 Beograd', '102864104', '17482700', '+381 11 3777119', '+381 11 3777110', '', '["340-11026297-76"]'::jsonb, '', '', '')
 on conflict (code) do nothing;
 
+-- Наши магазины-точки — тоже поставщики: по внутренним фактурам (RE) магазин отгружает
+-- товар на производство, и словарь принятых строк нужен именно по магазину.
+-- PIB берём только когда он нигде не повторяется: в реквизитах точек бывают ошибки,
+-- а неверный PIB чужому поставщику дороже, чем пустое поле.
+insert into suppliers (code, name, legal_name, address, pib, note)
+select 'store-' || substring(st.code from '[0-9]{5}'),
+       st.name, '', st.address,
+       case
+         when st.pib <> ''
+          and (select count(*) from stores x where x.pib = st.pib) = 1
+          and not exists (select 1 from suppliers s where s.pib = st.pib)
+         then st.pib else '' end,
+       'Наша точка: внутренние поставки на производство'
+  from stores st
+ where st.active
+   and not exists (
+     select 1 from suppliers s
+      where s.code = 'store-' || substring(st.code from '[0-9]{5}')
+         or s.name ~ ('(^|[^0-9])' || substring(st.code from '[0-9]{5}') || '([^0-9]|$)')
+   )
+on conflict (code) do nothing;
+
 insert into supplier_invoices (supplier_id, number, doc_date, recipient, buyer_code, order_ref, note, total_net, total_vat, total_gross)
 select s.id, v.number, v.doc_date::date, v.recipient, v.buyer_code, v.order_ref, v.note, v.net, v.vat, v.gross
 from (values

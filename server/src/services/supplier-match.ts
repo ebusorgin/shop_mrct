@@ -6,6 +6,11 @@
  * «Primalac: MIX MARKT». Поэтому после разбора детерминированно ищем в тексте
  * реквизиты известных поставщиков (название, PIB, GLN, счёт) и подставляем
  * каноническое имя из справочника. Модель числа и суммы не трогает — только имя.
+ *
+ * Наши юрлица (производство Mix Markt Gastro и магазины Mix Markt 381NN) — тоже
+ * поставщики: по RE-фактурам магазин отправляет товар на производство. Их узнаём
+ * только по полю продавца, а не по реквизитам в тексте: на любом внешнем бланке
+ * наши PIB и название напечатаны в блоке получателя.
  */
 import type { PoolClient } from 'pg';
 import { pool, tx } from '../db';
@@ -19,6 +24,8 @@ export interface SupplierRef {
   mb: string;
   gln: string;
   accounts: string[];
+  /** Наше юрлицо (производство или магазин-точка): узнаём только по полю продавца. */
+  own: boolean;
 }
 
 export interface SupplierDocLike {
@@ -40,28 +47,22 @@ export function isPlaceholderSupplier(value: string | null | undefined): boolean
 /** Справочник поставщиков для сопоставления с шапкой документа. */
 export async function loadSupplierRefs(client?: PoolClient): Promise<SupplierRef[]> {
   const q = client ?? pool;
-  const { rows } = await q.query(`
+  const { rows } = await q.query<SupplierRow>(`
     select id, code, name, legal_name as "legalName", pib, mb, gln, accounts
       from suppliers
      order by id
   `);
-  return rows.map((r) => ({
-    id: Number(r.id),
-    code: String(r.code),
-    name: String(r.name),
-    legalName: String(r.legalName ?? ''),
-    pib: String(r.pib ?? '').replace(/\D+/g, ''),
-    mb: String(r.mb ?? '').replace(/\D+/g, ''),
-    gln: String(r.gln ?? '').replace(/\D+/g, ''),
-    accounts: Array.isArray(r.accounts) ? (r.accounts as unknown[]).map((x) => String(x)) : [],
-  })).filter((ref) => !isOwnProduction(ref));
+  return rows.map(rowToRef);
 }
 
 const normText = (s: string): string => s.toUpperCase().replace(/Ё/g, 'Е').replace(/[^A-ZА-Я0-9]+/g, ' ').trim();
 
 /** Юридические формы не различают поставщика: «Monolith DOO» = «Monolith D.O.O.». */
 const LEGAL_FORM = /(^|\s)(D\s*O\s*O|LLC|LTD|LIMITED|GMBH|INC|PLC|A\s*D)(?=\s|$)/g;
-const baseName = (s: string): string => normText(s).replace(LEGAL_FORM, ' ').replace(/\s+/g, ' ').trim();
+/** Наше юрлицо печатают то «Mix Markt», то «MIX MARKET»: для сравнения имён это одно и то же. */
+const OUR_SPELLING = /\bMARKET\b/g;
+const baseName = (s: string): string =>
+  normText(s).replace(LEGAL_FORM, ' ').replace(OUR_SPELLING, 'MARKT').replace(/\s+/g, ' ').trim();
 
 /** Название поставщика целиком в тексте (по словам, чтобы WFC не совпал с обрывком слова). */
 function hasName(text: string, name: string): boolean {
@@ -77,19 +78,24 @@ export interface SupplierMatch {
   via: 'названию' | 'PIB' | 'GLN' | 'счёту';
 }
 
-/** PIB нашей компании (MIX MARKT GASTRO): на бланках стоит в блоке получателя. */
+/** PIB производства MIX MARKT GASTRO: на внешних бланках стоит в блоке получателя. */
 const OWN_PIB = '114917301';
-/** MB производственной организации MIX market Gastro — она не является поставщиком. */
+/** MB производственной организации MIX market Gastro. */
 const OWN_MB = '22090208';
-/** Названия собственного производства, которые нельзя заносить в справочник поставщиков. */
-const OWN_NAME_RE = /(^|\s)(PROIZVODNJA\s+)?MIX\s+MARK(?:ET|T)\s+GASTRO(\s|$)|(^|\s)МИКС\s+МАРКТ\s+ГАСТРО(\s|$)/;
+/** Наши юрлица: производство и магазины-точки («Mix Markt 38109 DOO», «Mix Markt 38103»). */
+const OWN_NAME_RE = /(^|\s)(PROIZVODNJA\s+)?MIX\s+MARK(?:ET|T)(\s|$)|(^|\s)МИКС\s+МАРКТ(\s|$)/;
 
-/** Это наше производство, а не внешний поставщик. */
-function isOwnProduction(input: { name?: string | null; pib?: string | null; mb?: string | null }): boolean {
+/** Это наше юрлицо — производство или наш магазин, а не внешний поставщик. */
+export function isOwnCompany(input: {
+  name?: string | null;
+  legalName?: string | null;
+  pib?: string | null;
+  mb?: string | null;
+}): boolean {
   const pib = String(input.pib ?? '').replace(/\D+/g, '');
   const mb = String(input.mb ?? '').replace(/\D+/g, '');
   if (pib === OWN_PIB || mb === OWN_MB) return true;
-  return OWN_NAME_RE.test(normText(input.name ?? ''));
+  return OWN_NAME_RE.test(normText(input.name ?? '')) || OWN_NAME_RE.test(normText(input.legalName ?? ''));
 }
 
 /**
@@ -110,26 +116,28 @@ export function matchSupplier(
   const digitTokens = (transcript.match(/\d[\d\s\-/]{7,}\d/g) ?? []).map((t) => t.replace(/\D+/g, ''));
   const pibTokens = new Set([...(transcript.match(/\d{8,9}/g) ?? []), ...digitTokens.filter((t) => t.length === 8 || t.length === 9)]);
   const glnTokens = new Set([...(transcript.match(/\d{13}/g) ?? []), ...digitTokens.filter((t) => t.length === 13)]);
+  // Свои юрлица ищем только по полю продавца: в тексте их реквизиты — это получатель.
+  const foreign = refs.filter((r) => !r.own);
 
   // 1. PIB продавца — самый надёжный признак: MMM Lasta в шапке OT-документа
-  //    важнее блока «Otprema», где напечатано производство. Наш собственный PIB
-  //    (блок получателя) поставщиком не считается.
-  if (pib && pib !== OWN_PIB) {
+  //    важнее блока «Otprema». Наш PIB (производство или магазин) принимаем только
+  //    вместе с нашим названием продавца: на внешних бланках он напечатан как получатель.
+  if (pib) {
     const ref = refs.find((r) => r.pib && r.pib === pib);
-    if (ref) return { ref, via: 'PIB' };
+    if (ref && (!ref.own || isOwnCompany({ name: supplierText }))) return { ref, via: 'PIB' };
   }
   {
-    const ref = refs.find((r) => r.pib && r.pib !== OWN_PIB && pibTokens.has(r.pib));
+    const ref = foreign.find((r) => r.pib && pibTokens.has(r.pib));
     if (ref) return { ref, via: 'PIB' };
   }
 
   // 2. GLN — 13 цифр, напечатаны в верхней части листа рядом с логотипом.
-  for (const ref of refs) {
+  for (const ref of foreign) {
     if (ref.gln.length >= 12 && glnTokens.has(ref.gln)) return { ref, via: 'GLN' };
   }
 
   // 3. Банковский счёт продавца (только цифры, обычно 18 знаков).
-  for (const ref of refs) {
+  for (const ref of foreign) {
     for (const acc of ref.accounts) {
       const digits = acc.replace(/\D+/g, '');
       if (digits.length >= 10 && digitTokens.includes(digits)) return { ref, via: 'счёту' };
@@ -137,6 +145,7 @@ export function matchSupplier(
   }
 
   // 4. Название из ответа модели: «WFC», «WFC DOO BEOGRAD», «MMM LASTA …».
+  //    Поле ПОСТАВЩИК — блок продавца, поэтому наши точки здесь тоже подходят.
   if (supplierNorm) {
     for (const ref of refs) {
       if (hasName(supplierNorm, ref.name) || (ref.legalName && hasName(supplierNorm, ref.legalName))) {
@@ -146,7 +155,8 @@ export function matchSupplier(
   }
 
   // 5. Название в транскрипции — когда поле ПОСТАВЩИК пустое или не совпало.
-  for (const ref of refs) {
+  //    Свои юрлица пропускаем: их название в тексте — это блок получателя.
+  for (const ref of foreign) {
     const tokens = ref.legalName ? [ref.name, ref.legalName] : [ref.name];
     if (tokens.some((t) => hasName(transcriptNorm, t))) return { ref, via: 'названию' };
   }
@@ -162,12 +172,8 @@ export function applySupplierMatch(
   refs: SupplierRef[],
   transcript: string
 ): SupplierMatch | null {
-  // Собственное производство в поле продавца — не поставщик и не повод его создавать.
-  if (isOwnProduction({ name: doc.supplier, pib: doc.supplierPib, mb: doc.supplierMb })) {
-    doc.supplier = null;
-    doc.supplierPib = null;
-    return null;
-  }
+  // Поставщик может быть нашим (магазин отправляет товар на производство по RE-фактуре):
+  // такое название остаётся в документе и получает словарь строк наравне с внешними.
   if (isPlaceholderSupplier(doc.supplier)) doc.supplier = null;
   const hit = matchSupplier(refs, { supplier: doc.supplier, pib: doc.supplierPib, transcript });
   if (hit) {
@@ -177,8 +183,10 @@ export function applySupplierMatch(
     return hit;
   }
   // Поставщик не из справочника: PIB получателя (наш) — не его реквизит.
-  if (doc.supplierPib === OWN_PIB && !/MIX\s*MARKT/i.test(doc.supplier ?? '')) {
-    doc.supplierPib = null;
+  const pibDigits = String(doc.supplierPib ?? '').replace(/\D+/g, '');
+  if (pibDigits && !isOwnCompany({ name: doc.supplier })) {
+    const ours = pibDigits === OWN_PIB || refs.some((r) => r.own && r.pib === pibDigits);
+    if (ours) doc.supplierPib = null;
   }
   return null;
 }
@@ -233,15 +241,20 @@ interface SupplierRow {
 }
 
 function rowToRef(r: SupplierRow): SupplierRef {
+  const name = String(r.name);
+  const legalName = String(r.legalName ?? '');
+  const pib = String(r.pib ?? '').replace(/\D+/g, '');
+  const mb = String(r.mb ?? '').replace(/\D+/g, '');
   return {
     id: Number(r.id),
     code: String(r.code),
-    name: String(r.name),
-    legalName: String(r.legalName ?? ''),
-    pib: String(r.pib ?? '').replace(/\D+/g, ''),
-    mb: String(r.mb ?? '').replace(/\D+/g, ''),
+    name,
+    legalName,
+    pib,
+    mb,
     gln: String(r.gln ?? '').replace(/\D+/g, ''),
     accounts: Array.isArray(r.accounts) ? (r.accounts as unknown[]).map((x) => String(x)) : [],
+    own: isOwnCompany({ name, legalName, pib, mb }),
   };
 }
 
@@ -270,11 +283,6 @@ export async function resolveOrCreateSupplier(
 
     const name = cleanSupplierName(doc.supplier);
     if (!name) return null;
-    if (isOwnProduction({ name, pib: doc.supplierPib, mb: doc.supplierMb })) {
-      doc.supplier = null;
-      doc.supplierPib = null;
-      return null;
-    }
     const pib = String(doc.supplierPib ?? '').replace(/\D+/g, '');
     const mb = String(doc.supplierMb ?? '').replace(/\D+/g, '');
     const gln = String(doc.supplierGln ?? '').replace(/\D+/g, '');

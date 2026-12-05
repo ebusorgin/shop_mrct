@@ -70,6 +70,28 @@ export async function qoderCliVersion(): Promise<string | null> {
 }
 
 /**
+ * Модель для CLI. Алиас «auto» иногда отключают на стороне Qoder («main model "auto" is
+ * unavailable») — тогда сервер переключают на явную модель через QODER_MODEL.
+ */
+export function qoderModel(): string {
+  return (process.env.QODER_MODEL ?? '').trim();
+}
+
+export function cliModelArgs(model = qoderModel()): string[] {
+  const name = model.trim();
+  return name ? ['-m', name] : [];
+}
+
+/**
+ * Сбой самого ИИ (не документа): очередь на таких паузит, а не сжигает задания по одному.
+ */
+export function isCliOutage(detail: string): boolean {
+  return /main model .*is unavailable|model service rejected|upstream response|не удалось запустить сервис ии|enoent|not logged in|login required|авториз|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed/i.test(
+    detail
+  );
+}
+
+/**
  * CRM может работать внутри Qoder (агентский процесс): его SDK-переменные ломают обычный
  * запуск CLI («SDK worker sessions are no longer supported»). Оставляем только токен.
  */
@@ -112,6 +134,7 @@ export function runQoderCli(
       '--tools', 'Read',
       '--permission-mode', 'dont_ask',
       '--no-session-persistence',
+      ...cliModelArgs(),
       ...(opts.extraArgs ?? []),
       ...(opts.streamJson ? ['--output-format', 'stream-json'] : []),
       '-p', prompt,
@@ -155,7 +178,7 @@ export function runQoderCli(
     });
     child.on('error', (e) => {
       clearTimeout(timer);
-      reject(new ApiError(502, `Не удалось запустить сервис ИИ: ${e.message}`));
+      reject(new ApiError(503, `Не удалось запустить сервис ИИ: ${e.message}`));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -337,6 +360,13 @@ export async function runCliLogged(
     const detail = (run.stderr || run.stdout).trim().slice(-800);
     if (/not logged in|login required|авториз/i.test(detail)) {
       throw new ApiError(502, 'Qoder CLI не авторизован на сервере — выполните «qodercli login» и повторите');
+    }
+    if (isCliOutage(detail)) {
+      const short = detail.split('\n').filter(Boolean).pop()?.slice(0, 160) ?? '';
+      throw new ApiError(
+        503,
+        `ИИ у провайдера недоступен${short ? `: ${short}` : ''}. Очередь подождёт; если алиас «auto» отключили — укажите модель в QODER_MODEL (список: qodercli --list-models).`
+      );
     }
     throw new ApiError(502, `Qoder CLI завершился с ошибкой${detail ? `: ${detail}` : ''}`);
   }

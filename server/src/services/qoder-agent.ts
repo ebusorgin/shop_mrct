@@ -10,7 +10,7 @@ import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ApiError } from '../http';
-import { cliEnv, qoderCliBin, stripAnsi } from './qoder-cli';
+import { cliEnv, cliModelArgs, qoderCliBin, stripAnsi } from './qoder-cli';
 
 const PROJECT_ROOT = (process.env.QODER_CHAT_CWD ?? '').trim() || '/opt/mixmarkt-crm/src';
 const TIMEOUT_MS = Math.max(60_000, Number(process.env.QODER_CHAT_TIMEOUT_MS) || 30 * 60_000);
@@ -145,6 +145,7 @@ class QoderAgentService {
       '--no-session-persistence',
       // adaptive: модель сама решает, думать ли; если думает — мысли идут в ленту чата.
       '--thinking', 'adaptive',
+      ...cliModelArgs(),
       '-p', input.prompt,
     ];
     let child: ChildProcessWithoutNullStreams;

@@ -1,7 +1,7 @@
 /**
  * Настройки CRM (только администратор).
  *
- * Блоки: календарь доставок производства, транспорт GPT и каталоги.
+ * Блоки: календарь доставок производства, реквизиты производства, транспорт GPT и каталоги.
  */
 import { Router } from 'express';
 import { pool, tx } from '../db';
@@ -23,11 +23,14 @@ import {
   GPT_DEFAULTS,
   gptSettings,
   normalizeCurrencySymbol,
+  normalizeProduction,
   normalizeProxyUrl,
+  productionSettings,
   proxyTarget,
   saveCurrencySettings,
   saveDeliverySettings,
   saveGptSettings,
+  saveProductionSettings,
   tcpProbe,
 } from '../services/settings';
 import { createGptClient } from '../services/gpt-transport';
@@ -185,6 +188,38 @@ settingsRouter.put(
       entity: 'setting',
       entityId: 'delivery-cutoff',
       title: `Приём заказа магазина: за ${hours} ч до конца дня доставки`,
+      details: { from: before, to: next },
+    });
+    res.json(next);
+  })
+);
+
+// ============ РЕКВИЗИТЫ ПРОИЗВОДСТВА ============
+
+/**
+ * Свои реквизиты: их печатает шапка отгрузочных документов (Otpremnica),
+ * поэтому значения живут в настройках, а не в коде отчёта.
+ */
+settingsRouter.get(
+  '/production',
+  requireOffice,
+  wrap(async (_req, res) => {
+    res.json(await productionSettings());
+  })
+);
+
+settingsRouter.put(
+  '/production',
+  requireOffice,
+  wrap(async (req, res) => {
+    const next = normalizeProduction(req.body);
+    const before = await productionSettings();
+    await saveProductionSettings(next, req.user);
+    await audit(req.user, {
+      action: 'update',
+      entity: 'setting',
+      entityId: 'production',
+      title: `Реквизиты производства: ${next.name} · PIB ${next.pib}`,
       details: { from: before, to: next },
     });
     res.json(next);

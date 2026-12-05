@@ -9,7 +9,7 @@
     "start": "node dist/index.js",
     "db:seed": "tsx src/seed.ts",
     "catalogs:assign": "tsx scripts/assign-catalogs.ts",
-    "test": "node --import tsx --test test/product-lexicon.test.ts test/order-numbering.pg.test.ts test/supplier-memory.test.ts test/supplier-match.test.ts test/qoder-cli.test.ts",
+    "test": "node --import tsx --test test/product-lexicon.test.ts test/order-numbering.pg.test.ts test/supplier-memory.test.ts test/supplier-match.test.ts test/qoder-cli.test.ts test/settings-production.test.ts",
     "test:numbering": "node --import tsx --test test/order-numbering.pg.test.ts",
     "test:lexicon": "node --import tsx --test test/product-lexicon.test.ts"
   },

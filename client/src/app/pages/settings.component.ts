@@ -6,7 +6,7 @@ import { CommonModule } from '@angular/common';
 import { TranslatePipe } from '@ngx-translate/core';
 import { ApiService } from '../core/api.service';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { AppSettings, DeliveryRule, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, PointCard, ProductCatalog, RawCategory } from '../core/models';
+import { AppSettings, DeliveryRule, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
 import { fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 import { CURRENCY_PRESETS, setCurrencySymbol } from '../core/currency';
 import { packagingLabel } from '../core/packaging-label';
@@ -54,7 +54,22 @@ function isoDateLabel(value: string): string {
 }
 
 /** Разделы верхнего меню настроек. */
-type SettingsTab = 'delivery' | 'currency' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
+type SettingsTab = 'delivery' | 'currency' | 'production' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
+
+type ProductionFieldKey = Exclude<keyof ProductionSettings, 'accounts' | 'note'>;
+
+/** Поля реквизитов производства: label — подпись, hint — куда значение попадает. */
+const PRODUCTION_FIELDS: { key: ProductionFieldKey; label: string; hint: string; max: number; wide?: boolean }[] = [
+  { key: 'name', label: 'Название', hint: 'Шапка отгрузки, поле «Продавец»', max: 120 },
+  { key: 'legalName', label: 'Юридическое название', hint: 'Фактуры и договоры', max: 160 },
+  { key: 'address', label: 'Юридический адрес', hint: 'По PIB — в справочнике поставщиков', max: 240 },
+  { key: 'siteAddress', label: 'Адрес площадки', hint: 'Печатаем в Otpremnica вместо юридического', max: 240, wide: true },
+  { key: 'pib', label: 'PIB', hint: '9 цифр, шапка отгрузки', max: 9 },
+  { key: 'mb', label: 'MB', hint: '8 цифр, в отгрузке — MBR', max: 8 },
+  { key: 'gln', label: 'GLN', hint: '13 цифр, если есть', max: 13 },
+  { key: 'phone', label: 'Телефон', hint: '', max: 60 },
+  { key: 'email', label: 'Почта', hint: '', max: 120 },
+];
 
 /** Тот же признак, что считает сервер: чем именно дата покрыта правилом. */
 type RuleKind = 'week' | 'month' | 'both';
@@ -206,6 +221,13 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
     .settings-heading .page-title { display:flex; align-items:center; gap:10px; font-size:26px; font-weight:750; letter-spacing:-.035em; }
     .settings-heading p { margin:6px 0 0; color:var(--muted); font-size:13px; line-height:1.5; }
     .settings-top-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+    /* ---------- реквизиты производства ---------- */
+    .prod-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:14px; max-width:900px; margin-bottom:14px; }
+    .prod-grid label.wide { grid-column:1 / -1; }
+    .prod-grid label span, .prod-note span { display:block; color:var(--muted); font-size:11px; font-weight:400; line-height:1.45; margin-top:4px; }
+    .prod-accounts { max-width:420px; }
+    .prod-accounts textarea, .prod-note textarea { width:100%; font:inherit; font-size:13px; resize:vertical; }
+
     /* ---------- верхнее меню: вкладки браузерного вида, у каждой свой контент ---------- */
     .settings-tabs { margin:0 0 20px; }
     .settings-tabbody .settings-section { margin:0; border-top:0; border-radius:0 0 14px 14px; }
@@ -611,6 +633,60 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
       </div>
       @if (currencyErr()) { <div class="err" style="margin-top:10px" role="alert">{{ currencyErr() }}</div> }
       @else if (currencyMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ currencyMsg() }}</div> }
+    </div>
+
+    <!-- Реквизиты производства -->
+    <div id="settings-panel-production" class="panel settings-section" role="tabpanel"
+         aria-labelledby="settings-tab-production" [hidden]="settingsTab() !== 'production'"
+         [attr.aria-busy]="prodLoading()">
+      <h3>🏭 Реквизиты производства</h3>
+      <p class="muted" style="font-size:12px; margin:0 0 14px; max-width:760px; line-height:1.55">
+        Наши данные: их печатает шапка отгрузки (Otpremnica) и блок «Поставщик» в документах.
+        Сохранили — следующие отгрузки выйдут уже с новыми реквизитами; ранее напечатанные
+        PDF остаются как есть.
+      </p>
+      @if (prodLoading()) {
+        <div class="muted" style="font-size:13px">Загружаем реквизиты…</div>
+      } @else {
+        @if (prod()) {
+          <div class="prod-grid">
+            @for (f of prodFields; track f.key) {
+              <label class="f" [class.wide]="f.wide">
+                {{ f.label }}
+                <input [ngModel]="prodDraft()[f.key]" (ngModelChange)="patchProduction(f.key, $event)"
+                       [attr.maxlength]="f.max" [disabled]="prodSaving()" [attr.aria-label]="f.label" />
+                @if (f.hint) { <span>{{ f.hint }}</span> }
+              </label>
+            }
+          </div>
+          <div class="row" style="gap:20px; align-items:flex-start; flex-wrap:wrap">
+            <label class="f prod-accounts">
+              Банковские счета
+              <textarea rows="3" [ngModel]="prodAccounts()" (ngModelChange)="prodAccounts.set($event)"
+                        [disabled]="prodSaving()" aria-label="Банковские счета"
+                        placeholder="170-003007091300003"></textarea>
+              <span>По одному счёту в строке. Первый печатаем в отгрузке.</span>
+            </label>
+            <label class="f prod-note" style="flex:1 1 320px">
+              Примечание
+              <textarea rows="3" [ngModel]="prodDraft().note" (ngModelChange)="patchProduction('note', $event)"
+                        [attr.maxlength]="500" [disabled]="prodSaving()" aria-label="Примечание"></textarea>
+              <span>Заметка видна только на этой вкладке, в документы не попадает.</span>
+            </label>
+          </div>
+          <div class="row" style="gap:10px; align-items:center; margin-top:16px; flex-wrap:wrap">
+            <button class="btn primary" (click)="saveProduction()" [disabled]="prodSaving()">
+              {{ prodSaving() ? 'Сохраняем…' : 'Сохранить' }}
+            </button>
+            <button class="btn" (click)="loadProduction(true)" [disabled]="prodSaving()">Сбросить правки</button>
+            <span class="muted" style="font-size:12px">
+              В отгрузке: PIB {{ prodDraft().pib }} · MBR {{ prodDraft().mb }}
+            </span>
+          </div>
+          @if (prodMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ prodMsg() }}</div> }
+        }
+        @if (prodErr()) { <div class="err" style="margin-top:6px" role="alert">{{ prodErr() }}</div> }
+      }
     </div>
 
     <!-- GPT -->
@@ -1085,6 +1161,7 @@ export class SettingsComponent implements OnInit {
   readonly settingsTabs: TabItem[] = [
     { id: 'delivery', label: 'Доставки', icon: '📅', buttonId: 'settings-tab-delivery', panelId: 'settings-panel-delivery' },
     { id: 'currency', label: 'Валюта', icon: '💱', buttonId: 'settings-tab-currency', panelId: 'settings-panel-currency' },
+    { id: 'production', label: 'Реквизиты производства', icon: '🏭', buttonId: 'settings-tab-production', panelId: 'settings-panel-production' },
     { id: 'gpt', label: 'GPT и прокси', icon: '🤖', buttonId: 'settings-tab-gpt', panelId: 'settings-panel-gpt' },
     { id: 'qoder', label: 'Чат с Qoder', icon: '💬', buttonId: 'settings-tab-qoder', panelId: 'settings-panel-qoder' },
     { id: 'categories', label: 'Категории склада', icon: '📦', buttonId: 'settings-tab-categories', panelId: 'settings-panel-categories' },
@@ -1101,6 +1178,7 @@ export class SettingsComponent implements OnInit {
     if (tab !== 'labels') this.labelPreview.set(null);
     if (tab === 'excel') this.loadSheet();
     if (tab === 'labels') this.loadLabels();
+    if (tab === 'production') this.loadProduction();
   }
 
   // ---- наклейки на товары ----
@@ -1697,6 +1775,22 @@ export class SettingsComponent implements OnInit {
   /** Пример суммы в шаблоне: тот же формат, что в таблицах. */
   readonly trim = trim;
 
+  // ---- реквизиты производства ----
+  /** Черновик: заполняется со сервера при открытии вкладки, правится и сохраняется кнопкой. */
+  readonly prod = signal<ProductionSettings | null>(null);
+  readonly prodSaving = signal(false);
+  readonly prodLoading = signal(false);
+  readonly prodErr = signal('');
+  readonly prodMsg = signal('');
+  readonly prodFields = PRODUCTION_FIELDS;
+  /** Счета отдельным черновиком: в форме это многострочное поле, в модели — массив. */
+  readonly prodAccounts = signal('');
+  /** Форма читает только черновик: до загрузки в полях пусто, а не undefined. */
+  readonly prodDraft = computed<ProductionSettings>(() => this.prod() ?? {
+    name: '', legalName: '', address: '', siteAddress: '', pib: '', mb: '',
+    gln: '', phone: '', email: '', accounts: [], note: '',
+  });
+
   // ---- категории номенклатуры ----
   cats = signal<RawCategory[]>([]);
   catsErr = signal('');
@@ -1938,6 +2032,47 @@ export class SettingsComponent implements OnInit {
         this.currencyMsg.set(`Сохранено: суммы теперь с «${r.symbol}»`);
       },
       error: (e: unknown) => { this.currencySaving.set(false); this.currencyErr.set(httpErr(e)); },
+    });
+  }
+
+  /**
+   * Реквизиты производства: черновик подтягивается один раз при открытии вкладки,
+   * «Сбросить правки» перечитывает сохранённую версию.
+   */
+  loadProduction(force = false): void {
+    if (this.prodLoading() || (this.prod() && !force)) return;
+    this.prodLoading.set(true);
+    this.prodErr.set('');
+    this.prodMsg.set('');
+    this.api.productionSettings$().subscribe({
+      next: (p) => {
+        this.prod.set(p);
+        this.prodAccounts.set(p.accounts.join('\n'));
+        this.prodLoading.set(false);
+      },
+      error: (e: unknown) => { this.prodLoading.set(false); this.prodErr.set(httpErr(e)); },
+    });
+  }
+
+  patchProduction(key: ProductionFieldKey | 'note', value: string): void {
+    const cur = this.prod();
+    if (cur) this.prod.set({ ...cur, [key]: value });
+  }
+
+  saveProduction(): void {
+    const cur = this.prod();
+    if (!cur || this.prodSaving()) return;
+    const accounts = this.prodAccounts().split('\n').map((a) => a.trim()).filter(Boolean);
+    this.prodSaving.set(true);
+    this.prodMsg.set('');
+    this.api.saveProductionSettings$({ ...cur, accounts }).subscribe({
+      next: (p) => {
+        this.prodSaving.set(false);
+        this.prod.set(p);
+        this.prodAccounts.set(p.accounts.join('\n'));
+        this.prodMsg.set('Реквизиты сохранены — обновите открытую отгрузку, если она уже на экране.');
+      },
+      error: (e: unknown) => { this.prodSaving.set(false); this.prodErr.set(httpErr(e)); },
     });
   }
 

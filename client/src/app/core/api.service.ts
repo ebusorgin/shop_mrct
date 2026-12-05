@@ -514,6 +514,13 @@ export class ApiService {
   saveDeliveryCutoff$(body: M.DeliveryCutoff): Observable<M.DeliveryCutoff> {
     return this.http.put<M.DeliveryCutoff>(`${this.base}/settings/delivery-cutoff`, body);
   }
+  /** Реквизиты производства — только офис: они печатаются в отгрузках. */
+  productionSettings$(): Observable<M.ProductionSettings> {
+    return this.http.get<M.ProductionSettings>(`${this.base}/settings/production`);
+  }
+  saveProductionSettings$(body: M.ProductionSettings): Observable<M.ProductionSettings> {
+    return this.http.put<M.ProductionSettings>(`${this.base}/settings/production`, body);
+  }
 
   // ---- категории сырья (в настройках, только админ) ----
   rawCategories$(): Observable<M.RawCategory[]> { return this.http.get<M.RawCategory[]>(`${this.base}/settings/raw-categories`); }

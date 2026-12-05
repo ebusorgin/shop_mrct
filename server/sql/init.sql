@@ -1170,7 +1170,7 @@ comment on table qoder_messages is
 -- Идемпотентно: описания обновляются при каждом старте.
 comment on column app_migrations.name is 'Имя одноразовой миграции или бэкфилла.';
 comment on column app_migrations.applied_at is 'Когда миграция была применена.';
-comment on column app_settings.key is 'Ключ настройки: currency, delivery или gpt.';
+comment on column app_settings.key is 'Ключ настройки: currency, delivery, gpt или production.';
 comment on column app_settings.value is 'Значение настройки в JSON.';
 comment on column app_settings.updated_at is 'Когда настройка последний раз изменялась.';
 comment on column app_settings.updated_by is 'Логин того, кто изменил настройку.';

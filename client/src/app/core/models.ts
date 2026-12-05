@@ -543,6 +543,21 @@ export interface DeliveryCutoff {
   cutoffHours: number;
 }
 
+/** Наши производственные реквизиты: шапка отгрузок и «это мы» на накладных. */
+export interface ProductionSettings {
+  name: string;
+  legalName: string;
+  address: string;
+  siteAddress: string;
+  pib: string;
+  mb: string;
+  gln: string;
+  phone: string;
+  email: string;
+  accounts: string[];
+  note: string;
+}
+
 export interface TechCard {
   id: number;
   name: string;

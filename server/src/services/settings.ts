@@ -177,3 +177,107 @@ export async function saveGptSettings(next: GptSettings, actor: Actor): Promise<
   cache = { value: next, at: Date.now() };
   return next;
 }
+
+// ---------- реквизиты производства ----------
+
+export const PRODUCTION_KEY = 'production';
+
+/**
+ * Наши реквизиты: производство печатает их в отгрузках (Otpremnica).
+ * Правила «это мы» на накладных живут в supplier-match.ts и от этих полей не зависят.
+ */
+export interface ProductionSettings {
+  name: string;
+  legalName: string;
+  /** Юридический адрес (по PIB). */
+  address: string;
+  /** Адрес площадки — его печатаем в документах, если он не совпадает с юридическим. */
+  siteAddress: string;
+  pib: string;
+  mb: string;
+  gln: string;
+  phone: string;
+  email: string;
+  accounts: string[];
+  note: string;
+}
+
+/** Реквизиты из живых документов: фактуры RE, блоки получателя WFC, бланк Otpremnica. */
+export const PRODUCTION_DEFAULTS: ProductionSettings = {
+  name: 'Mix Markt Gastro',
+  legalName: 'MIX MARKT GASTRO DOO SMEDEREVO-SKOBALJ',
+  address: 'Karađorđeva 5, 11322 Smederevo',
+  // Строка как в печатном образце Otpremnica: отгрузка печатает адрес площадки дословно.
+  siteAddress: '11070 Beograd (Novi Beograd) Bulevar Arsenija Carnojevica 30A st. 1VP',
+  pib: '114917301',
+  mb: '22090208',
+  gln: '',
+  phone: '',
+  email: '',
+  accounts: ['170-003007091300003'],
+  note: '',
+};
+
+/** Ключа нет (старая строка настроек) — берём эталон; очистили руками — остаётся пустым. */
+const text = (raw: unknown, fallback: string, max: number, label: string, required = false): string => {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).replace(/\s+/g, ' ').trim();
+  if (s.length > max) throw new ApiError(400, `«${label}» — не больше ${max} символов`);
+  if (!s && required) throw new ApiError(400, `«${label}» не может быть пустым`);
+  return s;
+};
+
+/** PIB/MB/GLN храним цифрами: в документах они печатаются с разделителями, в коде — нет. */
+const digits = (raw: unknown, fallback: string, len: number, label: string, required = false): string => {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).replace(/\D+/g, '');
+  if (!s) {
+    if (required) throw new ApiError(400, `«${label}» не может быть пустым`);
+    return '';
+  }
+  if (s.length !== len) throw new ApiError(400, `«${label}»: ${len} цифр, получено ${s.length}`);
+  return s;
+};
+
+export function normalizeProduction(raw: unknown): ProductionSettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  // Ключа нет вовсе — эталонные счета; пустой массив — счета очистили вручную.
+  const rawAccounts = Array.isArray(o.accounts) ? o.accounts : PRODUCTION_DEFAULTS.accounts;
+  const accounts = rawAccounts
+    .map((a) => String(a ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  return {
+    name: text(o.name, PRODUCTION_DEFAULTS.name, 120, 'Название', true),
+    legalName: text(o.legalName, PRODUCTION_DEFAULTS.legalName, 160, 'Юридическое название', true),
+    address: text(o.address, PRODUCTION_DEFAULTS.address, 240, 'Юридический адрес', true),
+    siteAddress: text(o.siteAddress, PRODUCTION_DEFAULTS.siteAddress, 240, 'Адрес площадки'),
+    pib: digits(o.pib, PRODUCTION_DEFAULTS.pib, 9, 'PIB', true),
+    mb: digits(o.mb, PRODUCTION_DEFAULTS.mb, 8, 'MB', true),
+    gln: digits(o.gln, PRODUCTION_DEFAULTS.gln, 13, 'GLN'),
+    phone: text(o.phone, PRODUCTION_DEFAULTS.phone, 60, 'Телефон'),
+    email: text(o.email, PRODUCTION_DEFAULTS.email, 120, 'Почта'),
+    accounts,
+    note: text(o.note, PRODUCTION_DEFAULTS.note, 500, 'Примечание'),
+  };
+}
+
+export async function productionSettings(): Promise<ProductionSettings> {
+  const { rows } = await pool.query('select value from app_settings where key = $1', [PRODUCTION_KEY]);
+  if (!rows.length) return { ...PRODUCTION_DEFAULTS };
+  return normalizeProduction(rows[0].value);
+}
+
+export async function saveProductionSettings(
+  next: ProductionSettings,
+  actor: Actor
+): Promise<ProductionSettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update
+        set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [PRODUCTION_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}

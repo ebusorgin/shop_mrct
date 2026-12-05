@@ -8,17 +8,28 @@ import { pool } from '../db';
 import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
 import { packagingLabel, packagingWeight } from './packagings';
+import { productionSettings, type ProductionSettings } from './settings';
 
 export const VAT_RATE = 20;
 
-/** Реквизиты поставщика — из печатного образца Otpremnica. */
-const SUPPLIER = {
-  name: 'Mix Markt Gastro',
-  address: '11070 Beograd (Novi Beograd) Bulevar Arsenija Carnojevica 30A st. 1VP',
-  pib: '114917301',
-  mbr: '22090808',
-  account: '170-003007091300003',
-};
+export interface ReportSupplier {
+  name: string;
+  address: string;
+  pib: string;
+  mbr: string;
+  account: string;
+}
+
+/** Реквизиты поставщика — наши собственные, из вкладки «Реквизиты производства». */
+export function reportSupplier(prod: ProductionSettings): ReportSupplier {
+  return {
+    name: prod.name,
+    address: prod.siteAddress || prod.address,
+    pib: prod.pib,
+    mbr: prod.mb,
+    account: prod.accounts[0] ?? '',
+  };
+}
 
 /** Единица количества в документе: кг/л/шт или порция — как задана база цены в фасовке. */
 export type ReportUnit = 'kg' | 'l' | 'kom' | 'porcija';
@@ -67,7 +78,7 @@ export interface ReportDoc {
   deliveryDate: string;
   /** Момент сохранения заказа — время в шапке документа. */
   savedAt: string;
-  supplier: typeof SUPPLIER;
+  supplier: ReportSupplier;
   buyer: { name: string; address: string; pib: string; mbr: string; account: string };
   lines: ReportLine[];
   net: number;
@@ -170,6 +181,7 @@ export async function orderReport(
 ): Promise<{ documents: ReportDoc[] }> {
   // Сначала добираем номера документов, затем строим отчёт.
   await ensureDeliveryDocNumbers(deliveryDate);
+  const supplier = reportSupplier(await productionSettings());
   const { rows } = await pool.query<ReportRow>(
     `select o.id as "orderId",
             o.doc_no as "docNo",
@@ -222,7 +234,7 @@ export async function orderReport(
         number: `${r.docYear ?? r.deliveryDate.slice(0, 4)}-${r.docNo ?? r.orderId}`,
         deliveryDate: r.deliveryDate,
         savedAt: r.savedAt,
-        supplier: SUPPLIER,
+        supplier,
         buyer: {
           name: r.storeName,
           address: r.storeAddress,

@@ -20,6 +20,12 @@ import {
   CUTOFF_MAX_HOURS,
   currencySettings,
   deliverySettings,
+  documentsSettings,
+  normalizeDocuments,
+  saveDocumentsSettings,
+  sheetSettings,
+  normalizeSheet,
+  saveSheetSettings,
   GPT_DEFAULTS,
   gptSettings,
   normalizeCurrencySymbol,
@@ -226,6 +232,48 @@ settingsRouter.put(
   })
 );
 
+// ============ ФИКСАЦИЯ ДОКУМЕНТОВ ============
+
+/** Время, когда Otpremnica фиксируется автоматически (по умолчанию 23:59 дня доставки). */
+settingsRouter.get('/documents', wrap(async (_req, res) => {
+  res.json(await documentsSettings());
+}));
+
+settingsRouter.put('/documents', wrap(async (req, res) => {
+  const next = normalizeDocuments(req.body);
+  const before = await documentsSettings();
+  await saveDocumentsSettings(next, req.user);
+  await audit(req.user, {
+    action: 'update',
+    entity: 'setting',
+    entityId: 'documents',
+    title: `Время фиксации документов: ${next.issueTime}`,
+    details: { from: before, to: next },
+  });
+  res.json(next);
+}));
+
+/** Обновление из Excel: как часто автоопрос таблицы (0 — только вручную). */
+settingsRouter.get('/sheet', wrap(async (_req, res) => {
+  res.json(await sheetSettings());
+}));
+
+settingsRouter.put('/sheet', wrap(async (req, res) => {
+  const next = normalizeSheet(req.body);
+  const before = await sheetSettings();
+  await saveSheetSettings(next, req.user);
+  await audit(req.user, {
+    action: 'update',
+    entity: 'setting',
+    entityId: 'sheet',
+    title: next.syncMinutes
+      ? `Обновление из Excel: каждые ${next.syncMinutes} мин`
+      : 'Обновление из Excel: только вручную',
+    details: { from: before, to: next },
+  });
+  res.json(next);
+}));
+
 /**
  * «Синхронизация Excel»: сохранённая Google-таблица из отдельной базы.
  * null — таблицу ещё ни разу не скачивали.
@@ -246,7 +294,7 @@ settingsRouter.post(
   '/google-sheet/sync',
   requireOffice,
   wrap(async (req, res) => {
-    const sheet = await syncGoogleSheet();
+    const sheet = await syncGoogleSheet(req.user);
     const matched = new Set<string>();
     for (const tab of sheet.tabs) {
       tab.rows.forEach((row, index) => {

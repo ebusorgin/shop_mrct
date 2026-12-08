@@ -22,7 +22,8 @@
     "semis": "Poluprodukti",
     "cards": "Tehničke kartice",
     "orders": "Arhiva porudžbina",
-    "suppliers": "Dobavljači"
+    "suppliers": "Dobavljači",
+    "sheetChanges": "Izmene tabele"
   },
   "common": {
     "loading": "Učitavanje...",

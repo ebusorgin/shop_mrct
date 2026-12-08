@@ -4,6 +4,7 @@ import { finalize } from 'rxjs';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
+import { AuthService } from '../core/auth.service';
 import { httpErr } from '../core/format';
 import { OrderReport, PointCard, ReportDoc, ReportLine } from '../core/models';
 import { DeliveryWriteoffComponent } from './delivery-writeoff.component';
@@ -59,6 +60,7 @@ interface PieSlice extends PiePart {
 })
 export class OrderReportComponent implements OnInit {
   private api = inject(ApiService);
+  readonly auth = inject(AuthService);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
 
@@ -121,6 +123,13 @@ export class OrderReportComponent implements OnInit {
   /** Прошлая доставка — история: количество в таких заказах не редактируется. */
   readonly qtyLocked = computed(() => !this.date || this.date < isoToday());
   orderNote = signal('');
+
+  // ── правка уже выписанного документа (только админ) ──────────────────
+  readonly docEdit = signal<ReportDoc | null>(null);
+  readonly docDraft = signal<{ packagingId: number; name: string; packQty: number; price: number; cost: number }[]>([]);
+  readonly docReason = signal('');
+  readonly docSaving = signal(false);
+  readonly docErr = signal('');
 
   /** Документы отчёта: загружаются все, селект в шапке фильтрует их на клиенте.
    *  Показываем только активные магазины (в кабинете магазина фильтр не применяется). */
@@ -480,10 +489,79 @@ export class OrderReportComponent implements OnInit {
     this.load();
   }
 
+  /** Документ зафиксирован (выписан) — живая правка заказа на него больше не влияет. */
+  frozen(doc: ReportDoc): boolean {
+    return !!doc.issuedAt;
+  }
+
+  stamp(iso: string | null | undefined): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  openDocEdit(doc: ReportDoc): void {
+    if (this.storeMode || !this.auth.isAdmin() || !this.frozen(doc)) return;
+    this.docErr.set('');
+    this.docReason.set('');
+    this.docDraft.set(doc.lines.map((l) => ({
+      packagingId: l.packagingId,
+      name: l.name,
+      packQty: l.packQty,
+      price: l.price,
+      cost: l.cost ?? 0,
+    })));
+    this.docEdit.set(doc);
+  }
+
+  closeDocEdit(): void {
+    if (this.docSaving()) return;
+    this.docEdit.set(null);
+    this.docErr.set('');
+  }
+
+  patchDocLine(index: number, field: 'packQty' | 'price' | 'cost', ev: Event): void {
+    const value = Number((ev.target as HTMLInputElement).value);
+    this.docDraft.update((rows) => rows.map((r, i) => (i === index ? { ...r, [field]: value } : r)));
+  }
+
+  saveDocEdit(): void {
+    const doc = this.docEdit();
+    if (!doc || this.docSaving()) return;
+    const reason = this.docReason().trim();
+    if (!reason) {
+      this.docErr.set('Укажите причину — она попадёт в журнал вместе с вашим логином');
+      return;
+    }
+    const changes = this.docDraft()
+      .map((d, i) => ({ d, orig: doc.lines[i] }))
+      .filter(({ d, orig }) => orig && (d.packQty !== orig.packQty || d.price !== orig.price || (d.cost ?? 0) !== (orig.cost ?? 0)))
+      .map(({ d }) => ({ packagingId: d.packagingId, packQty: d.packQty, price: d.price, cost: d.cost }));
+    if (!changes.length) {
+      this.docErr.set('Ничего не изменено');
+      return;
+    }
+    this.docSaving.set(true);
+    this.docErr.set('');
+    this.api.updateReportLines$({ date: this.date, storeId: doc.storeId, reason, lines: changes }).pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.docSaving.set(false)),
+    ).subscribe({
+      next: (r) => {
+        this.docEdit.set(null);
+        this.orderNote.set(`Документ ${doc.number} изменён: ${r.changed} стр. — запись в журнале`);
+        this.load();
+      },
+      error: (e) => this.docErr.set(`Не удалось сохранить: ${httpErr(e)}`),
+    });
+  }
+
   // ── правка количества в заказе ────────────────────────────────────────
   /** Клик по количеству: окошко с числом упаковок и предпросмотром документа. */
   openQtyEditor(ev: MouseEvent, doc: ReportDoc, line: ReportLine): void {
-    if (this.storeMode || this.qtyLocked()) return;
+    if (this.storeMode || this.qtyLocked() || this.frozen(doc)) return;
     const el = ev.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     const width = 250;
@@ -555,7 +633,7 @@ export class OrderReportComponent implements OnInit {
   // ── ручной порядок строк ──────────────────────────────────────────────
   /** Тянем строку за ручку ⋮⋮; изображение перетаскивания — вся строка. */
   onLineDragStart(doc: ReportDoc, index: number, ev: DragEvent): void {
-    if (this.storeMode) {
+    if (this.storeMode || this.frozen(doc)) {
       ev.preventDefault();
       return;
     }

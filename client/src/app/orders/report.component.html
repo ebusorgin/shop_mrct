@@ -217,6 +217,20 @@
           <span class="dl">Datum:</span>
           <span class="dv">{{ docDate(doc.deliveryDate) }}</span>
         </div>
+        <div class="doc-issued no-print">
+          @if (doc.issuedAt) {
+            <span class="badge blue" [title]="'Цены и состав зафиксированы ' + stamp(doc.issuedAt)">зафиксирован</span>
+          }
+          @if (doc.editedAt) {
+            <span class="badge amber" [title]="doc.editReason || 'Правка выписанного документа'">
+              изменён {{ stamp(doc.editedAt) }} · {{ doc.editedLogin }}
+            </span>
+          }
+          @if (!storeMode && auth.isAdmin() && doc.issuedAt) {
+            <button type="button" class="btn" (click)="openDocEdit(doc)"
+                    title="Правка выписанного документа: каждое изменение попадёт в журнал">✎ Изменить документ</button>
+          }
+        </div>
       </header>
 
       <section class="parties">
@@ -274,7 +288,7 @@
               </td>
               <td class="center" [title]="line.unit === 'porcija' ? 'kom (porcija)' : line.unit">{{ unitLabel(line.unit) }}</td>
               <td class="center">
-                @if (storeMode || qtyLocked()) {
+                @if (storeMode || qtyLocked() || frozen(doc)) {
                   <span [title]="qtyLocked() && !storeMode ? 'Прошлый заказ — количество не меняется' : ''">{{ qty(line) }}</span>
                 } @else {
                   <button type="button" class="qty-edit" (click)="openQtyEditor($event, doc, line)"
@@ -353,4 +367,45 @@
       <button type="button" class="btn sm" [disabled]="qtySaving()" (click)="closeQtyEditor()">Отмена</button>
     </div>
   </div>
+}
+
+@if (docEdit(); as ed) {
+  <div class="doc-edit-backdrop no-print" (click)="closeDocEdit()"></div>
+  <section class="doc-edit no-print" role="dialog" aria-modal="true" aria-label="Правка выписанного документа">
+    <header class="de-head">
+      <div>
+        <h3>Правка документа {{ ed.number }}</h3>
+        <p class="de-sub">Доставка {{ docDate(ed.deliveryDate) }} · {{ ed.buyer.name }}</p>
+      </div>
+      <button type="button" class="qx" (click)="closeDocEdit()" [disabled]="docSaving()" aria-label="Закрыть">✕</button>
+    </header>
+    <div class="de-warn">
+      Документ уже выписан (зафиксирован {{ stamp(ed.issuedAt) }}). Изменения цен, себестоимости и количества
+      попадут в подписанный документ и будут записаны в журнал: кто, что и когда поменял.
+    </div>
+    <div class="de-table" role="table">
+      <div class="de-row de-th">
+        <span>Позиция</span><span>Упаковок</span><span>Цена</span><span>Себестоимость</span>
+      </div>
+      @for (row of docDraft(); track row.packagingId; let i = $index) {
+        <div class="de-row">
+          <span class="de-name">{{ row.name }}</span>
+          <input type="number" min="1" max="999" step="1" [value]="row.packQty" (input)="patchDocLine(i, 'packQty', $event)" />
+          <input type="number" min="0" step="0.01" [value]="row.price" (input)="patchDocLine(i, 'price', $event)" />
+          <input type="number" min="0" step="0.01" [value]="row.cost" (input)="patchDocLine(i, 'cost', $event)" />
+        </div>
+      }
+    </div>
+    <label class="de-reason">Причина правки (обязательно)
+      <textarea rows="2" [value]="docReason()" (input)="docReason.set($any($event.target).value)"
+                placeholder="Например: скидка по договорённости, исправление цены поставщика"></textarea>
+    </label>
+    @if (docErr()) { <div class="de-err" role="alert">{{ docErr() }}</div> }
+    <div class="de-actions">
+      <button type="button" class="btn primary" [disabled]="docSaving()" (click)="saveDocEdit()">
+        {{ docSaving() ? 'Сохраняю…' : 'Применить и записать в журнал' }}
+      </button>
+      <button type="button" class="btn" [disabled]="docSaving()" (click)="closeDocEdit()">Отмена</button>
+    </div>
+  </section>
 }

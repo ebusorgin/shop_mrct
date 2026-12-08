@@ -1187,10 +1187,57 @@ create table if not exists order_documents (
   lines         jsonb not null,
   net           numeric not null default 0,
   vat           numeric not null default 0,
-  gross         numeric not null default 0
+  gross         numeric not null default 0,
+  edited_at     timestamptz,
+  edited_by     int,
+  edited_login  text,
+  edit_reason   text
 );
+alter table order_documents add column if not exists edited_at timestamptz;
+alter table order_documents add column if not exists edited_by int;
+alter table order_documents add column if not exists edited_login text;
+alter table order_documents add column if not exists edit_reason text;
 create unique index if not exists order_documents_uniq on order_documents (delivery_date, store_id);
 create index if not exists order_documents_date_idx on order_documents (delivery_date desc);
+
+-- ---------- История изменений Google-таблицы ----------
+-- Каждый синк сравнивает сохранённые листы с новыми; сюда попадают изменённые ячейки.
+create table if not exists sheet_changes (
+  id            bigserial primary key,
+  detected_at   timestamptz not null default now(),
+  sync_login    text,
+  tab_name      text not null,
+  delivery_date date,
+  row_index     int,
+  col_index     int,
+  cell          text,
+  row_label     text not null default '',
+  column_label  text not null default '',
+  change_kind   text not null,
+  store_id      int references stores(id) on delete set null,
+  packaging_id  int references product_skus(id) on delete set null,
+  old_value     text,
+  new_value     text
+);
+create index if not exists sheet_changes_time_idx on sheet_changes (detected_at desc);
+create index if not exists sheet_changes_tab_idx on sheet_changes (tab_name);
+comment on table sheet_changes is
+  'Изменения ячеек Google-таблицы между синками: лист, позиция, колонка, было/стало, время.';
+
+-- ---------- Уведомления офиса ----------
+create table if not exists notifications (
+  id         bigserial primary key,
+  created_at timestamptz not null default now(),
+  kind       text not null default 'info',
+  title      text not null,
+  body       text not null default '',
+  link       text,
+  read_at    timestamptz,
+  read_by    int
+);
+create index if not exists notifications_unread_idx on notifications (created_at desc) where read_at is null;
+comment on table notifications is
+  'Внутренние уведомления (изменения таблицы и пр.): заголовок, текст, ссылка, прочитано кем/когда.';
 
 comment on table store_delivery_writeoffs is
   'Факты ручного списания сырья по доставке: дата, магазин (null — все магазины даты), стоимость, число позиций, автор и заметка. Повтор на ту же дату и магазин запрещён.';

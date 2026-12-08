@@ -12,6 +12,8 @@ import { ApiError, wrap } from '../http';
 import { audit } from '../services/audit';
 import { orderArchive } from '../services/order-archive';
 import { orderReport, VAT_RATE, type ReportLine } from '../services/order-report';
+import { updateIssuedDocument, type IssuedLineChange } from '../services/order-documents';
+import { requireAdmin } from '../services/auth';
 import { createReportPdf } from '../services/order-report-pdf';
 import {
   deliveryWriteoffPreview,
@@ -123,7 +125,38 @@ ordersRouter.get(
   '/report',
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang } = parseReportQuery(req);
-    res.json(await orderReport(date, storeId, priceMode, vatRate, lang, true, req.user));
+    res.json(await orderReport(date, storeId, priceMode, vatRate, lang, true));
+  })
+);
+
+/**
+ * PUT /api/orders/report/lines — правка уже выписанного документа (только админ).
+ * Каждая правка требует причины и попадает в журнал: кто, что и когда поменял.
+ */
+ordersRouter.put(
+  '/report/lines',
+  requireAdmin,
+  wrap(async (req, res) => {
+    const body = (req.body ?? {}) as { date?: unknown; storeId?: unknown; reason?: unknown; lines?: unknown };
+    const date = String(body.date ?? '');
+    const parsed = new Date(`${date}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+      throw new ApiError(400, 'date: требуется дата в формате YYYY-MM-DD');
+    }
+    const storeId = Number(body.storeId);
+    if (!Number.isInteger(storeId) || storeId <= 0) throw new ApiError(400, 'storeId: требуется целое положительное число');
+    const reason = String(body.reason ?? '').trim();
+    if (!reason) throw new ApiError(400, 'Укажите причину правки — она попадёт в журнал');
+    if (!Array.isArray(body.lines) || !body.lines.length) throw new ApiError(400, 'Нет строк для правки');
+    const changes: IssuedLineChange[] = (body.lines as unknown[]).map((raw) => {
+      const l = (raw ?? {}) as { packagingId?: unknown; packQty?: unknown; price?: unknown; cost?: unknown };
+      const packagingId = Number(l.packagingId);
+      if (!Number.isInteger(packagingId) || packagingId <= 0) throw new ApiError(400, 'packagingId: целое положительное число');
+      const num = (v: unknown): number | undefined => (v == null || v === '' ? undefined : Number(v));
+      return { packagingId, packQty: num(l.packQty), price: num(l.price), cost: num(l.cost) };
+    });
+    const changed = await updateIssuedDocument({ deliveryDate: date, storeId, changes, reason, actor: req.user });
+    res.json({ ok: true, changed });
   })
 );
 
@@ -136,7 +169,7 @@ ordersRouter.get(
   '/report/pdf',
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang, sort, sortDir } = parseReportQuery(req);
-    const { documents } = await orderReport(date, storeId, priceMode, vatRate, lang, false, req.user);
+    const { documents } = await orderReport(date, storeId, priceMode, vatRate, lang);
     if (!documents.length) throw new ApiError(404, 'За эту дату нет документов');
     if (sort) {
       for (const doc of documents) doc.lines = sortLines(doc.lines, sort, sortDir);

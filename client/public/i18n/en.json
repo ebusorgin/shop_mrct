@@ -22,7 +22,8 @@
     "semis": "Semi-finished",
     "cards": "Tech cards",
     "orders": "Order archive",
-    "suppliers": "Suppliers"
+    "suppliers": "Suppliers",
+    "sheetChanges": "Sheet changes"
   },
   "common": {
     "loading": "Loading...",

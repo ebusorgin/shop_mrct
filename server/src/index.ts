@@ -8,6 +8,8 @@ import { ensureAdminUser, purgeExpiredSessions } from './services/auth';
 import { attachLogWs } from './services/ws-log';
 import { attachQoderWs } from './services/ws-qoder';
 import { startImportQueue } from './services/import-queue';
+import { startDocumentScheduler } from './services/document-scheduler';
+import { startSheetWatcher } from './services/sheet-watcher';
 
 async function main(): Promise<void> {
   await initDb();
@@ -28,6 +30,10 @@ async function main(): Promise<void> {
   await startImportQueue().catch((e: unknown) => {
     console.error('[import-jobs] очередь не запущена:', e instanceof Error ? e.message : e);
   });
+  // Otpremnica фиксируется в 23:59 дня доставки (настройка: app_settings.documents.issueTime)
+  startDocumentScheduler();
+  // автоопрос Google-таблицы: история изменений и уведомления без ручного синка
+  startSheetWatcher();
   server.listen(config.port, config.host, () => {
     console.log(`MIX markt CRM API: http://${config.host}:${config.port}/api`);
   });

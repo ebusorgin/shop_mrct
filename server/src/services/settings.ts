@@ -281,3 +281,90 @@ export async function saveProductionSettings(
   );
   return next;
 }
+
+
+// ============ ФИКСАЦИЯ ДОКУМЕНТОВ ============
+
+export const DOCUMENTS_KEY = 'documents';
+
+/** Когда выписывать Otpremnica: в 23:59 дня доставки по умолчанию. */
+export interface DocumentsSettings {
+  /** Время фиксации по Белграду, HH:MM. */
+  issueTime: string;
+}
+
+export const DOCUMENTS_DEFAULTS: DocumentsSettings = {
+  issueTime: process.env.ORDER_DOC_ISSUE_TIME ?? '23:59',
+};
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function normalizeDocuments(raw: unknown): DocumentsSettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const time = o.issueTime === undefined ? DOCUMENTS_DEFAULTS.issueTime : String(o.issueTime ?? '').trim();
+  if (!TIME_RE.test(time)) throw new ApiError(400, '«Время фиксации»: формат HH:MM (00:00–23:59)');
+  return { issueTime: time };
+}
+
+export async function documentsSettings(): Promise<DocumentsSettings> {
+  const { rows } = await pool.query('select value from app_settings where key = $1', [DOCUMENTS_KEY]);
+  if (!rows.length) return { ...DOCUMENTS_DEFAULTS };
+  try {
+    return normalizeDocuments(rows[0].value);
+  } catch {
+    return { ...DOCUMENTS_DEFAULTS };
+  }
+}
+
+export async function saveDocumentsSettings(next: DocumentsSettings, actor: Actor): Promise<DocumentsSettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [DOCUMENTS_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}
+
+
+// ============ ОБНОВЛЕНИЕ ИЗ EXCEL ============
+
+export const SHEET_KEY = 'sheet';
+
+/** Как часто автоматически опрашивать Google-таблицу (минуты; 0 — только вручную). */
+export interface SheetSettings {
+  syncMinutes: number;
+}
+
+export const SHEET_DEFAULTS: SheetSettings = {
+  syncMinutes: Number(process.env.SHEET_SYNC_MINUTES ?? 10),
+};
+
+export function normalizeSheet(raw: unknown): SheetSettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const rawValue = o.syncMinutes === undefined ? SHEET_DEFAULTS.syncMinutes : Number(o.syncMinutes);
+  if (!Number.isInteger(rawValue) || rawValue < 0 || rawValue > 1440) {
+    throw new ApiError(400, '«Обновление из Excel»: целое число минут от 0 до 1440 (0 — только вручную)');
+  }
+  return { syncMinutes: rawValue };
+}
+
+export async function sheetSettings(): Promise<SheetSettings> {
+  const { rows } = await pool.query('select value from app_settings where key = $1', [SHEET_KEY]);
+  if (!rows.length) return { ...SHEET_DEFAULTS };
+  try {
+    return normalizeSheet(rows[0].value);
+  } catch {
+    return { ...SHEET_DEFAULTS };
+  }
+}
+
+export async function saveSheetSettings(next: SheetSettings, actor: Actor): Promise<SheetSettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [SHEET_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}

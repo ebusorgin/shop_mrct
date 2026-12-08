@@ -9,9 +9,11 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { config } from '../config';
 import { ApiError } from '../http';
-import { pool } from '../db';
+import { pool, tx } from '../db';
 import { sheetsPool, sheetsTx } from '../db-sheets';
 import { packagingLabel, packagingWeight } from './packagings';
+import { diffSheetTabs, type StoreRef } from './sheet-diff';
+import type { Actor } from './audit';
 
 export const GOOGLE_SHEET_ID = '1YL2CweT4Lxjs3lPkRmfJjdY9VQ95yh7fbRFD-EhXXtE';
 export const GOOGLE_SHEET_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/edit`;
@@ -190,6 +192,8 @@ function baseName(value: string): string {
   return normName(value)
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\d+(?:[.,]\d+)?\s*(?:кг|гр|г|мл|л|kg|g)/gu, ' ')
+    // «Квашеная капуста ведра 1000г» — тара не часть названия техкарты.
+    .replace(/\b(?:ведро|ведра|ведер|пакет|пакеты|уп|упаковка)\b/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[;:,.!?+\u2013\u2014-]+$/g, '')
@@ -255,15 +259,24 @@ const recipeName = (p: PackagingRef): string =>
 
 /** Размер порции из названия позиции — для выбора фасовки того же веса. */
 function sizeOf(value: string): { value: number; dimension: string } | null {
-  const match = normName(value).match(/(\d+(?:[.,]\d+)?)\s*(кг|гр|г|мл|л|kg|g|шт)/);
-  if (!match) return null;
-  const amount = Number(match[1].replace(',', '.'));
-  const unit = match[2];
-  if (unit === 'кг' || unit === 'kg') return { value: amount * 1000, dimension: 'mass' };
-  if (unit === 'л') return { value: amount * 1000, dimension: 'volume' };
-  if (unit === 'г' || unit === 'гр' || unit === 'g') return { value: amount, dimension: 'mass' };
-  if (unit === 'мл') return { value: amount, dimension: 'volume' };
-  return { value: amount, dimension: 'count' };
+  const sizes: { value: number; dimension: string }[] = [];
+  for (const match of normName(value).matchAll(/(\d+(?:[.,]\d+)?)\s*(кг|гр|г|мл|л|kg|g|шт)/gu)) {
+    const amount = Number(match[1].replace(',', '.'));
+    const unit = match[2];
+    if (unit === 'кг' || unit === 'kg') sizes.push({ value: amount * 1000, dimension: 'mass' });
+    else if (unit === 'л') sizes.push({ value: amount * 1000, dimension: 'volume' });
+    else if (unit === 'г' || unit === 'гр' || unit === 'g') sizes.push({ value: amount, dimension: 'mass' });
+    else if (unit === 'мл') sizes.push({ value: amount, dimension: 'volume' });
+    else sizes.push({ value: amount, dimension: 'count' });
+  }
+  if (!sizes.length) return null;
+  if (sizes.length === 1) return sizes[0];
+  // Составная граммовка «80г+300г» — вес порции: 380 г, а не первое число.
+  const dimension = sizes[0].dimension;
+  if (sizes.every((s) => s.dimension === dimension)) {
+    return { value: sizes.reduce((sum, s) => sum + s.value, 0), dimension };
+  }
+  return sizes[0];
 }
 
 interface Matchers {
@@ -276,10 +289,10 @@ interface Matchers {
 
 /** Индексы для сопоставления: полное название (техкарта + фасовка), базовое и фасовки по id. */
 async function loadMatchers(): Promise<Matchers> {
-  const { rows } = await pool.query<Omit<PackagingRef, 'qtyBase'> & { qtyBase: number }>(
+  const { rows } = await pool.query<Omit<PackagingRef, 'qtyBase'> & { qtyBase: number; isActive: boolean }>(
     `select pk.id, pk.product_id as "cardId", p.name as "cardName", pk.name as "packagingName",
             null::text as title, null::text as "titleSr",
-            pk.qty_base::float8 as "qtyBase", false as "isDefault",
+            pk.qty_base::float8 as "qtyBase", false as "isDefault", pk.is_active as "isActive",
             u.code as "unitCode", u.dimension
        from product_skus pk
        join products p on p.id = pk.product_id
@@ -292,6 +305,10 @@ async function loadMatchers(): Promise<Matchers> {
   const nameById = new Map<number, string>();
   for (const row of rows) {
     const ref: PackagingRef = { ...row, qtyBase: Number(row.qtyBase) };
+    nameById.set(ref.id, recipeName(ref));
+    // Снятая с продажи фасовка не должна подставляться автоматически, но остаётся
+    // названием для уже сохранённых связей.
+    if (!row.isActive) continue;
     exactSale.set(normName(`${ref.cardName} ${ref.packagingName}`), ref.id);
     // Своё название фасовки — алиас для автоподбора: в листах встречаются названия
     // вида «Квашеная капуста ведра 1000г», которых нет в составном «техкарта + фасовка».
@@ -308,7 +325,6 @@ async function loadMatchers(): Promise<Matchers> {
     const rank = sameSize ? 2 : ref.isDefault ? 1 : 0;
     const picked = exactCardPick.get(cardKey);
     if (!picked || rank > picked.rank) exactCardPick.set(cardKey, { id: ref.id, rank });
-    nameById.set(ref.id, recipeName(ref));
     const base = baseName(ref.cardName);
     byBase.set(base, [...(byBase.get(base) ?? []), ref]);
   }
@@ -360,7 +376,7 @@ async function applyOverridesToSheet(sheet: GoogleSheet, matchers: Matchers): Pr
   const overrides = await manualOverrides();
   const unmatched = new Set<string>();
   for (const tab of sheet.tabs) {
-    applyOverrides(tab, overrides.get(tab.name), matchers.nameById);
+    applyOverrides(tab, overrides.byTab.get(tab.name), overrides.byName);
     fillTabDerived(tab, matchers.nameById);
     for (const index of tab.misses) unmatched.add(itemName(tab.rows[index] ?? []));
   }
@@ -391,17 +407,8 @@ export async function sheetLineOrderForDate(
     if (!rows.length) return null;
     const tab = rows[0];
     const links = [...tab.links];
-    const decisions = (await manualOverrides()).get(tab.name);
-    if (decisions) {
-      const start = summaryStart(tab.rows);
-      tab.rows.forEach((row, index) => {
-        if (index >= start) return;
-        const name = itemName(row);
-        if (!name) return;
-        const packagingId = decisions.get(normName(name));
-        if (packagingId !== undefined) links[index] = packagingId;
-      });
-    }
+    const overrides = await manualOverrides();
+    applyManualLinks(tab.rows, links, overrides.byTab.get(tab.name), overrides.byName);
     const position = new Map<number, number>();
     links.forEach((pid, index) => {
       if (pid != null && !position.has(pid)) position.set(pid, index);
@@ -413,26 +420,57 @@ export async function sheetLineOrderForDate(
 }
 
 /** id фасовки или null — «позицию не сопоставлять»; отсутствие ключа — решение не принимали. */
-type ManualOverrides = Map<string, Map<string, number | null>>;
-
+type TabOverrides = Map<string, number | null>;
 /**
- * Ручные решения: лист -> (нормализованное название строки -> id фасовки | null).
- * Ключ ручного решения — нормализованное название строки; значение — фасовка карты.
+ * Ручные решения: лист -> название строки -> фасовка, плюс общая карта по названию.
+ * Общая карта — последнее решение по этому названию на любом листе: одна и та же
+ * позиция («Сырники», «Квашеная капуста ведра 1000г») в новом листе связывается сама.
  */
+interface ManualOverrides {
+  byTab: Map<string, TabOverrides>;
+  byName: TabOverrides;
+}
+
 async function manualOverrides(): Promise<ManualOverrides> {
   const { rows } = await sheetsPool.query<{
     tab_name: string; row_name: string; packaging_id: number | null;
   }>(
-    'select tab_name, row_name, packaging_id from google_sheet_manual_links where spreadsheet_id = $1',
+    `select tab_name, row_name, packaging_id from google_sheet_manual_links
+      where spreadsheet_id = $1 order by updated_at`,
     [GOOGLE_SHEET_ID]
   );
-  const byTab: ManualOverrides = new Map();
+  const byTab: ManualOverrides['byTab'] = new Map();
+  const byName: TabOverrides = new Map();
   for (const row of rows) {
     const map = byTab.get(row.tab_name) ?? new Map<string, number | null>();
     map.set(row.row_name, row.packaging_id);
     byTab.set(row.tab_name, map);
+    byName.set(row.row_name, row.packaging_id);
   }
-  return byTab;
+  return { byTab, byName };
+}
+
+/**
+ * Ручное решение перекрывает автоподбор: выбранная фасовка или явное «не сопоставлять».
+ * Решение, принятое на этом листе, главнее общей карты названий.
+ */
+function applyManualLinks(
+  rows: string[][],
+  links: (number | null)[],
+  tabOverrides: TabOverrides | undefined,
+  nameOverrides: TabOverrides
+): void {
+  if (!tabOverrides && !nameOverrides.size) return;
+  const start = summaryStart(rows);
+  rows.forEach((row, index) => {
+    if (index >= start) return;
+    const name = itemName(row);
+    if (!name) return;
+    const key = normName(name);
+    const packagingId = tabOverrides?.has(key) ? tabOverrides.get(key) : nameOverrides.get(key);
+    if (packagingId === undefined) return;
+    links[index] = packagingId;
+  });
 }
 
 /**
@@ -441,19 +479,10 @@ async function manualOverrides(): Promise<ManualOverrides> {
  */
 function applyOverrides(
   tab: GoogleSheetTab,
-  overrides: Map<string, number | null> | undefined,
-  nameById: Map<number, string>
+  tabOverrides: TabOverrides | undefined,
+  nameOverrides: TabOverrides
 ): void {
-  if (!overrides) return;
-  const start = summaryStart(tab.rows);
-  tab.rows.forEach((row, index) => {
-    if (index >= start) return;
-    const name = itemName(row);
-    if (!name) return;
-    const packagingId = overrides.get(normName(name));
-    if (packagingId === undefined) return;
-    tab.links[index] = packagingId != null && nameById.has(packagingId) ? packagingId : null;
-  });
+  applyManualLinks(tab.rows, tab.links, tabOverrides, nameOverrides);
 }
 
 /** Производные поля: название продукции по ссылке и индексы позиций без фасовки. */
@@ -563,11 +592,23 @@ export async function setSheetRowLink(
  * «Синхронизировать»: скачать таблицу заново, сопоставить позиции и заменить сохранённые листы.
  * В базе храним только автоподбор — ручные связи применяются поверх при каждом чтении.
  */
-export async function syncGoogleSheet(): Promise<GoogleSheet> {
+export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet> {
   const sheet = await fetchGoogleSheet();
   const matchers = await loadMatchers();
   for (const tab of sheet.tabs) tab.links = autoLinks(tab.rows, matchers);
   await applyOverridesToSheet(sheet, matchers);
+  // сравниваем с тем, что сохранено от прошлого синка, до замены листов
+  const { rows: oldTabs } = await sheetsPool.query<{ name: string; rows: string[][]; links: (number | null)[]; width: number }>(
+    'select name, rows, links, width from google_sheet_tabs where spreadsheet_id = $1',
+    [sheet.spreadsheetId]
+  );
+  const { rows: stores } = await pool.query<StoreRef>('select id, code, name from stores');
+  const diff = diffSheetTabs(
+    oldTabs.map((t) => ({ name: t.name, rows: t.rows, width: Number(t.width), links: t.links ?? [] })),
+    sheet.tabs.map((t) => ({ name: t.name, rows: t.rows, width: t.width, links: t.links })),
+    stores
+  );
+
   await sheetsTx(async (client) => {
     await client.query(
       `insert into google_sheets (spreadsheet_id, title, url, synced_at, unmatched)
@@ -587,5 +628,38 @@ export async function syncGoogleSheet(): Promise<GoogleSheet> {
       );
     }
   });
+
+  if (diff.total > 0) {
+    const plural = (n: number): string => {
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 === 1 && mod100 !== 11) return 'изменение';
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'изменения';
+      return 'изменений';
+    };
+    const short = (v: string | null): string => (v == null || v === '' ? 'пусто' : v);
+    const lines = diff.changes.slice(0, 5).map(
+      (c) => `${c.tabName}: ${c.rowLabel} · ${c.columnLabel}: ${short(c.oldValue)} → ${short(c.newValue)}`
+    );
+    if (diff.total > diff.changes.length) lines.push(`… ещё ${diff.total - diff.changes.length}`);
+    await tx(async (client) => {
+      for (const c of diff.changes) {
+        await client.query(
+          `insert into sheet_changes
+             (sync_login, tab_name, delivery_date, row_index, col_index, cell, row_label, column_label,
+              change_kind, store_id, packaging_id, old_value, new_value)
+           values ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [
+            actor?.login ?? 'system', c.tabName, c.deliveryDate, c.rowIndex, c.colIndex, c.cell,
+            c.rowLabel, c.columnLabel, c.kind, c.storeId, c.packagingId, c.oldValue, c.newValue,
+          ]
+        );
+      }
+      await client.query(
+        `insert into notifications (kind, title, body, link) values ('sheet', $1, $2, '/sheet-changes')`,
+        [`Google-таблица: ${diff.total} ${plural(diff.total)}`, lines.join(String.fromCharCode(10))]
+      );
+    });
+  }
   return sheet;
 }

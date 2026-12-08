@@ -8,7 +8,9 @@
  * Склад и заказы не затрагиваются: это только фиксация вида документа.
  */
 import { pool, tx } from '../db';
+import { ApiError } from '../http';
 import { auditTx, type Actor } from './audit';
+import { productionSettings } from './settings';
 import { reportQuantity, type Dimension, type PriceBasis } from './order-report-units';
 
 export interface IssuedSupplier {
@@ -63,6 +65,9 @@ export interface IssuedDocument {
   net: number;
   vat: number;
   gross: number;
+  editedAt?: string | null;
+  editedLogin?: string | null;
+  editReason?: string | null;
 }
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -208,6 +213,9 @@ interface DocRow {
   doc_no: number | null;
   doc_year: number | null;
   issued_at: Date;
+  edited_at: Date | null;
+  edited_login: string | null;
+  edit_reason: string | null;
   vat_rate: number;
   supplier: IssuedSupplier;
   buyer: IssuedBuyer;
@@ -218,7 +226,8 @@ interface DocRow {
 export async function loadIssuedDocuments(deliveryDate: string, storeId: number | null): Promise<IssuedDocument[]> {
   const { rows } = await pool.query<DocRow>(
     `select id, to_char(delivery_date,'YYYY-MM-DD') as delivery_date, store_id, order_id, doc_no, doc_year,
-            issued_at, vat_rate::float8 as vat_rate, supplier, buyer, lines
+            issued_at, edited_at, edited_login, edit_reason,
+            vat_rate::float8 as vat_rate, supplier, buyer, lines
        from order_documents
       where delivery_date = $1::date and ($2::int is null or store_id = $2)
       order by store_id`,
@@ -239,6 +248,9 @@ export async function loadIssuedDocuments(deliveryDate: string, storeId: number 
     net: 0,
     vat: 0,
     gross: 0,
+    editedAt: r.edited_at == null ? null : r.edited_at instanceof Date ? r.edited_at.toISOString() : String(r.edited_at),
+    editedLogin: r.edited_login ?? null,
+    editReason: r.edit_reason ?? null,
   }));
 }
 
@@ -249,4 +261,111 @@ export async function storesWithOrders(deliveryDate: string): Promise<number[]> 
     [deliveryDate]
   );
   return rows.map((r) => Number(r.store_id));
+}
+
+
+/** Выписать документы за дату по всем магазинам с заказом. Возвращает число новых. */
+export async function issueDateDocuments(
+  deliveryDate: string,
+  actor: Actor,
+  overrides?: Record<number, { price: number; cost: number }>
+): Promise<number> {
+  const prod = await productionSettings();
+  const supplier: IssuedSupplier = {
+    name: prod.name,
+    address: prod.siteAddress || prod.address,
+    pib: prod.pib,
+    mbr: prod.mb,
+    account: prod.accounts[0] ?? '',
+  };
+  let created = 0;
+  for (const storeId of await storesWithOrders(deliveryDate)) {
+    const ok = await issueOrderDocument({ deliveryDate, storeId, supplier, vatRate: 20, actor, overrides });
+    if (ok) created += 1;
+  }
+  return created;
+}
+
+export interface IssuedLineChange {
+  packagingId: number;
+  packQty?: number;
+  price?: number;
+  cost?: number;
+}
+
+/**
+ * Правка уже выписанного документа — только явным действием, с причиной и журналом.
+ * Возвращает количество изменённых строк.
+ */
+export async function updateIssuedDocument(input: {
+  deliveryDate: string;
+  storeId: number;
+  changes: IssuedLineChange[];
+  reason: string;
+  actor: Actor;
+}): Promise<number> {
+  const reason = input.reason.trim();
+  if (!reason) throw new ApiError(400, 'Укажите причину правки — она попадёт в журнал');
+  if (!input.changes.length) throw new ApiError(400, 'Нет строк для правки');
+  return tx(async (client) => {
+    const { rows } = await client.query<{ id: number; lines: IssuedLine[]; vat_rate: number; doc_no: number | null; doc_year: number | null }>(
+      `select id, lines, vat_rate::float8 as vat_rate, doc_no, doc_year
+         from order_documents
+        where delivery_date = $1::date and store_id = $2
+        for update`,
+      [input.deliveryDate, input.storeId]
+    );
+    if (!rows.length) throw new ApiError(404, 'Документ ещё не выписан — правьте заказ до фиксации');
+    const doc = rows[0];
+    const lines = doc.lines as IssuedLine[];
+    const changes: { packagingId: number; name: string; before: Record<string, number>; after: Record<string, number> }[] = [];
+    for (const ch of input.changes) {
+      const line = lines.find((l) => l.packagingId === Number(ch.packagingId));
+      if (!line) throw new ApiError(400, `Строка #${ch.packagingId} не найдена в документе`);
+      const before = { packQty: line.packQty, price: line.price, cost: line.cost };
+      if (ch.packQty != null) {
+        if (!Number.isInteger(ch.packQty) || ch.packQty < 1 || ch.packQty > 999) {
+          throw new ApiError(400, `«${line.name}»: количество упаковок — целое от 1 до 999`);
+        }
+        line.packQty = Number(ch.packQty);
+      }
+      if (ch.price != null) {
+        if (!Number.isFinite(ch.price) || ch.price < 0) throw new ApiError(400, `«${line.name}»: цена не может быть отрицательной`);
+        line.price = round2(Number(ch.price));
+      }
+      if (ch.cost != null) {
+        if (!Number.isFinite(ch.cost) || ch.cost < 0) throw new ApiError(400, `«${line.name}»: себестоимость не может быть отрицательной`);
+        line.cost = round2(Number(ch.cost));
+      }
+      const after = { packQty: line.packQty, price: line.price, cost: line.cost };
+      if (before.packQty !== after.packQty || before.price !== after.price || before.cost !== after.cost) {
+        changes.push({ packagingId: line.packagingId, name: line.name, before, after });
+      }
+    }
+    if (!changes.length) throw new ApiError(400, 'Ничего не изменилось');
+    const { reportQuantity } = await import('./order-report-units');
+    let net = 0;
+    let vat = 0;
+    for (const l of lines) {
+      const q = reportQuantity(l.packQty, l.qtyBase, l.priceBasis, l.dimension).qty;
+      const lineNet = round2(q * l.price);
+      net = round2(net + lineNet);
+      vat = round2(vat + round2((lineNet * Number(doc.vat_rate)) / 100));
+    }
+    await client.query(
+      `update order_documents
+          set lines = $2::jsonb, net = $3, vat = $4, gross = $5,
+              edited_at = now(), edited_by = $6, edited_login = $7, edit_reason = $8
+        where id = $1`,
+      [doc.id, JSON.stringify(lines), net, vat, round2(net + vat), input.actor?.id ?? null, input.actor?.login ?? 'system', reason]
+    );
+    await auditTx(client, input.actor, {
+      action: 'update',
+      entity: 'store_order',
+      entityId: Number(doc.id),
+      title: `Правка Otpremnica ${doc.doc_year ?? input.deliveryDate.slice(0, 4)}-${doc.doc_no ?? '?'} от ${input.deliveryDate}: ${changes.length} строк`,
+      details: { reason, changes },
+    });
+    return changes.length;
+  });
 }

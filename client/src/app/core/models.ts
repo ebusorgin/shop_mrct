@@ -429,6 +429,11 @@ export interface ReportDoc {
   vatRate: number;
   /** По какой цене построен документ: продажная или себестоимость. */
   priceMode: 'sale' | 'cost';
+  /** null — документ ещё не зафиксирован (живые данные). */
+  issuedAt?: string | null;
+  editedAt?: string | null;
+  editedLogin?: string | null;
+  editReason?: string | null;
 }
 
 export interface OrderReport {
@@ -1794,4 +1799,58 @@ export interface ChartsReport {
   };
   /** Графики техзадания, которые CRM сейчас не может построить, и почему. */
   unavailable: { title: string; spec: string; reason: string }[];
+}
+
+
+/** Уведомление офиса (изменения Google-таблицы и пр.). */
+export interface NotificationItem {
+  id: number;
+  createdAt: string;
+  kind: string;
+  title: string;
+  body: string;
+  link: string | null;
+  readAt: string | null;
+}
+
+export interface NotificationsResponse {
+  unread: number;
+  items: NotificationItem[];
+}
+
+/** Изменение ячейки Google-таблицы между синками. */
+export interface SheetChangeItem {
+  id: number;
+  detectedAt: string;
+  syncLogin: string | null;
+  tabName: string;
+  deliveryDate: string | null;
+  cell: string | null;
+  rowLabel: string;
+  columnLabel: string;
+  changeKind: 'qty' | 'name' | 'cell' | 'tab_added' | 'tab_removed';
+  storeId: number | null;
+  storeCode: string | null;
+  packagingId: number | null;
+  oldValue: string | null;
+  newValue: string | null;
+}
+
+export interface SheetChangesResponse {
+  from: string;
+  to: string;
+  total: number;
+  items: SheetChangeItem[];
+  tabs: string[];
+}
+
+
+/** Время фиксации Otpremnica (HH:MM, Белград). */
+export interface DocumentsSettings {
+  issueTime: string;
+}
+
+/** Как часто автообновлять Google-таблицу (минуты; 0 — только вручную). */
+export interface SheetSettings {
+  syncMinutes: number;
 }

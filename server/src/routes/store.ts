@@ -173,7 +173,7 @@ storeRouter.get(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
       throw new ApiError(400, 'date: требуется дата в формате YYYY-MM-DD');
     }
-    res.json(await orderReport(date, storeId, undefined, undefined, undefined, false, req.user, false));
+    res.json(await orderReport(date, storeId));
   })
 );
 

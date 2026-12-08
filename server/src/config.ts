@@ -18,6 +18,8 @@ export const config = {
   googleCredentials: path.resolve(__dirname, '..', 'credentials.json'),
   // отдельная база для скачанных листов Google-таблицы (не смешивается с данными CRM)
   sheetsDatabase: process.env.PG_SHEETS_DATABASE ?? 'mixmarkt_sheets',
+  // автоопрос Google-таблицы для уведомлений об изменениях (минуты; 0 — выключено)
+  sheetSyncMinutes: Number(process.env.SHEET_SYNC_MINUTES ?? 10),
   sheetsSqlFile: path.resolve(__dirname, '..', 'sql', 'sheets-init.sql'),
   // прод-режим: сервер раздаёт собранный Angular-клиент (client/dist/crm/browser)
   clientDir: process.env.CLIENT_DIR ?? path.resolve(__dirname, '..', '..', 'client', 'dist', 'crm', 'browser'),

@@ -59,6 +59,7 @@ export const routes: Routes = [
             loadComponent: () => import('./pages/reports.component').then((m) => m.ReportsComponent),
           },
           { path: 'suppliers', loadComponent: () => import('./pages/suppliers.component').then((m) => m.SuppliersComponent) },
+          { path: 'sheet-changes', loadComponent: () => import('./pages/sheet-changes.component').then((m) => m.SheetChangesComponent) },
           { path: 'points', loadComponent: () => import('./pages/points.component').then((m) => m.PointsComponent) },
           {
             path: 'points/:id',

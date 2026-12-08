@@ -6,7 +6,7 @@ import { CommonModule } from '@angular/common';
 import { TranslatePipe } from '@ngx-translate/core';
 import { ApiService } from '../core/api.service';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { AppSettings, DeliveryRule, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
+import { AppSettings, DeliveryRule, DocumentsSettings, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
 import { fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 import { CURRENCY_PRESETS, setCurrencySymbol } from '../core/currency';
 import { packagingLabel } from '../core/packaging-label';
@@ -453,6 +453,25 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
                 [disabled]="cutoffSaving() || cutoffHours() === null">Сохранить</button>
         @if (cutoffErr()) { <span class="delivery-cutoff-err" role="alert">{{ cutoffErr() }}</span> }
         @else if (cutoffMsg()) { <span class="delivery-cutoff-ok" role="status">{{ cutoffMsg() }}</span> }
+      </div>
+
+      <div class="delivery-cutoff">
+        <div class="delivery-cutoff-text">
+          <b>Фиксация документов</b>
+          <span>
+            В это время дня доставки Otpremnica выписывается: цены и состав замораживаются.
+            После этого документ можно изменить только особым действием с записью в журнал.
+          </span>
+        </div>
+        <label class="delivery-cutoff-field">
+          <input type="time" style="width:104px" aria-label="Время фиксации документов"
+                 [ngModel]="docIssueTime()" (ngModelChange)="docIssueTime.set($event)"
+                 [disabled]="docIssueSaving()" />
+        </label>
+        <button type="button" class="btn sm primary" (click)="saveDocIssue()"
+                [disabled]="docIssueSaving() || !docIssueTime()">Сохранить</button>
+        @if (docIssueErr()) { <span class="delivery-cutoff-err" role="alert">{{ docIssueErr() }}</span> }
+        @else if (docIssueMsg()) { <span class="delivery-cutoff-ok" role="status">{{ docIssueMsg() }}</span> }
       </div>
 
       <div class="tabs delivery-tabs" role="tablist" aria-label="Разделы доставок">
@@ -935,6 +954,26 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
         <button class="btn primary" (click)="syncSheet()" [disabled]="sheetBusy()">
           {{ sheetBusy() ? 'Скачиваем…' : '🔄 Синхронизировать' }}
         </button>
+      </div>
+      <div class="excel-sync">
+        <div class="excel-sync-info">
+          <b>Автообновление таблицы</b>
+          <span>
+            Как часто сервер сам скачивает Google-таблицу и сравнивает листы с прошлым состоянием.
+            Изменения попадают в «Изменения таблицы» и в уведомления. 0 — только по кнопке.
+          </span>
+        </div>
+        <label class="delivery-cutoff-field">
+          <input type="number" min="0" max="1440" step="1" inputmode="numeric"
+                 aria-label="Интервал обновления таблицы, минут"
+                 [ngModel]="sheetMinutes()" (ngModelChange)="sheetMinutes.set($event)"
+                 [disabled]="sheetSaving()" />
+          <span>мин</span>
+        </label>
+        <button class="btn sm primary" (click)="saveSheetMinutes()"
+                [disabled]="sheetSaving() || sheetMinutes() === null">Сохранить</button>
+        @if (sheetPolicyErr()) { <span class="delivery-cutoff-err" role="alert">{{ sheetPolicyErr() }}</span> }
+        @else if (sheetPolicyMsg()) { <span class="delivery-cutoff-ok" role="status">{{ sheetPolicyMsg() }}</span> }
       </div>
       <div class="excel-sync excel-history">
         <div class="excel-sync-info">
@@ -1653,6 +1692,18 @@ export class SettingsComponent implements OnInit {
   cutoffSaving = signal(false);
   cutoffErr = signal('');
   cutoffMsg = signal('');
+
+  // ---- фиксация документов: время выписки Otpremnica ----
+  docIssueTime = signal('23:59');
+  docIssueSaving = signal(false);
+  docIssueErr = signal('');
+  docIssueMsg = signal('');
+
+  // ---- автообновление Google-таблицы ----
+  sheetMinutes = signal<number | null>(null);
+  sheetSaving = signal(false);
+  sheetPolicyErr = signal('');
+  sheetPolicyMsg = signal('');
   /** Даты окна из правила и чем они добавлены: цвет и запрет на отмену в календаре. */
   readonly ruleDays = computed(() => {
     const kinds = new Map<string, RuleKind>();
@@ -1843,6 +1894,8 @@ export class SettingsComponent implements OnInit {
     this.loadCalendar();
     this.loadRule();
     this.loadCutoff();
+    this.loadDocPolicy();
+    this.loadSheetPolicy();
     this.load();
     this.loadCats();
     this.loadPcs();
@@ -1954,6 +2007,67 @@ export class SettingsComponent implements OnInit {
         this.cutoffMsg.set(`Сохранено: заказ закрывается за ${cutoffHours} ч до конца дня доставки.`);
       },
       error: (e: unknown) => this.cutoffErr.set(`Не удалось сохранить срок: ${httpErr(e)}`),
+    });
+  }
+
+  loadDocPolicy(): void {
+    this.api.documentsSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => this.docIssueTime.set(s.issueTime),
+      error: (e: unknown) => this.docIssueErr.set(`Не удалось загрузить время фиксации: ${httpErr(e)}`),
+    });
+  }
+
+  saveDocIssue(): void {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(this.docIssueTime())) {
+      this.docIssueErr.set('Время — в формате ЧЧ:ММ (00:00–23:59)');
+      this.docIssueMsg.set('');
+      return;
+    }
+    if (this.docIssueSaving()) return;
+    this.docIssueSaving.set(true);
+    this.docIssueErr.set('');
+    this.docIssueMsg.set('');
+    this.api.saveDocumentsSettings$({ issueTime: this.docIssueTime() }).pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.docIssueSaving.set(false)),
+    ).subscribe({
+      next: (s) => {
+        this.docIssueTime.set(s.issueTime);
+        this.docIssueMsg.set(`Сохранено: документы фиксируются в ${s.issueTime} дня доставки.`);
+      },
+      error: (e: unknown) => this.docIssueErr.set(`Не удалось сохранить время: ${httpErr(e)}`),
+    });
+  }
+
+  loadSheetPolicy(): void {
+    this.api.sheetSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => this.sheetMinutes.set(s.syncMinutes),
+      error: (e: unknown) => this.sheetPolicyErr.set(`Не удалось загрузить интервал: ${httpErr(e)}`),
+    });
+  }
+
+  saveSheetMinutes(): void {
+    const minutes = Number(this.sheetMinutes());
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
+      this.sheetPolicyErr.set('Интервал — целое число минут от 0 до 1440');
+      this.sheetPolicyMsg.set('');
+      return;
+    }
+    if (this.sheetSaving()) return;
+    this.sheetSaving.set(true);
+    this.sheetPolicyErr.set('');
+    this.sheetPolicyMsg.set('');
+    this.api.saveSheetSettings$({ syncMinutes: minutes }).pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.sheetSaving.set(false)),
+    ).subscribe({
+      next: (s) => {
+        this.sheetMinutes.set(s.syncMinutes);
+        this.sheetPolicyMsg.set(s.syncMinutes
+          ? `Сохранено: таблица обновляется каждые ${s.syncMinutes} мин.`
+          : 'Сохранено: таблица обновляется только по кнопке.');
+      },
+      error: (e: unknown) => this.sheetPolicyErr.set(`Не удалось сохранить интервал: ${httpErr(e)}`),
     });
   }
 

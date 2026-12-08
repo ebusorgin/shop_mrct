@@ -340,6 +340,44 @@ export class ApiService {
   setReportLineQty$(orderId: number, packagingId: number, qty: number): Observable<{ ok: boolean }> {
     return this.http.put<{ ok: boolean }>(`${this.base}/orders/report/line`, { orderId, packagingId, qty });
   }
+  /** Правка выписанного документа (админ): количество упаковок, цена и себестоимость строк. */
+  updateReportLines$(body: {
+    date: string;
+    storeId: number;
+    reason: string;
+    lines: { packagingId: number; packQty?: number; price?: number; cost?: number }[];
+  }): Observable<{ ok: boolean; changed: number }> {
+    return this.http.put<{ ok: boolean; changed: number }>(`${this.base}/orders/report/lines`, body);
+  }
+
+  /** Время фиксации документов и интервал обновления из Excel. */
+  documentsSettings$(): Observable<M.DocumentsSettings> {
+    return this.http.get<M.DocumentsSettings>(`${this.base}/settings/documents`);
+  }
+  saveDocumentsSettings$(body: M.DocumentsSettings): Observable<M.DocumentsSettings> {
+    return this.http.put<M.DocumentsSettings>(`${this.base}/settings/documents`, body);
+  }
+  sheetSettings$(): Observable<M.SheetSettings> {
+    return this.http.get<M.SheetSettings>(`${this.base}/settings/sheet`);
+  }
+  saveSheetSettings$(body: M.SheetSettings): Observable<M.SheetSettings> {
+    return this.http.put<M.SheetSettings>(`${this.base}/settings/sheet`, body);
+  }
+
+  /** Уведомления офиса и история изменений Google-таблицы. */
+  notifications$(): Observable<M.NotificationsResponse> {
+    return this.http.get<M.NotificationsResponse>(`${this.base}/notifications`);
+  }
+  readNotifications$(body: { all?: boolean; ids?: number[] }): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/notifications/read`, body);
+  }
+  sheetChanges$(params: { from: string; to: string; q?: string; tab?: string; limit?: number }): Observable<M.SheetChangesResponse> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.q) hp = hp.set('q', params.q);
+    if (params.tab) hp = hp.set('tab', params.tab);
+    if (params.limit != null) hp = hp.set('limit', String(params.limit));
+    return this.http.get<M.SheetChangesResponse>(`${this.base}/sheet-changes`, { params: hp });
+  }
 
   // ---- отчёты по продажам (отгрузкам) за период (офис) ----
   /** Сводный отчёт за период в разрезе позиций, магазинов, каталогов или месяцев. */

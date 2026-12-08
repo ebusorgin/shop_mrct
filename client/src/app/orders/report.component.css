@@ -294,3 +294,31 @@
   .fin-body { grid-template-columns: minmax(0, 1fr); }
   .pie3d { max-width: 210px; }
 }
+
+
+/* ── правка выписанного документа ───────────────────────────────────── */
+.doc-issued { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.doc-edit-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .38); z-index: 60; }
+.doc-edit {
+  position: fixed; z-index: 61; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(780px, 94vw); max-height: 88vh; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, .25); padding: 16px 18px 18px;
+}
+.de-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.de-head h3 { margin: 0; font-size: 16px; }
+.de-sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.de-warn {
+  margin: 10px 0 12px; padding: 9px 11px; border-radius: 8px; font-size: 12px; line-height: 1.45;
+  background: var(--amber-soft, #fbf1da); border: 1px solid #ecd9ab; color: #7a5a12;
+}
+.de-table { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow-y: auto; max-height: 46vh; }
+.de-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 110px 110px; gap: 8px; padding: 6px 9px; align-items: center; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.de-row:last-child { border-bottom: 0; }
+.de-th { background: #f6f8fb; color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em; }
+.de-name { overflow-wrap: anywhere; }
+.de-row input { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; width: 100%; }
+.de-reason { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.de-reason textarea { font: inherit; font-size: 12.5px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; resize: vertical; }
+.de-err { margin-top: 8px; color: #b42318; font-size: 12px; }
+.de-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }

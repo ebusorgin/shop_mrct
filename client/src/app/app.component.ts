@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, signal } from '@angular/core';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { interval, startWith, switchMap } from 'rxjs';
 import { TranslatePipe, TranslateDirective } from '@ngx-translate/core';
 import { AuthService } from './core/auth.service';
 import { LangService, AppLang } from './core/lang.service';
@@ -49,6 +50,13 @@ import { ToastComponent } from './shared/toast.component';
             }
           }
           <div class="side-foot">
+            @if (!auth.isStoreUser()) {
+              <a href="#" class="nav-link side-bell" [title]="'nav.sheetChanges' | translate"
+                 [class.active]="isActive('sheet-changes')" (click)="go($event, 'sheet-changes')">
+                🔔 <span>{{ 'nav.sheetChanges' | translate }}</span>
+                @if (unread() > 0) { <em class="unread-pill">{{ unread() }}</em> }
+              </a>
+            }
             <div class="side-user">{{ u.fullName || u.login }}{{ u.storeName ? ' · ' + u.storeName : (u.isAdmin ? ' · админ' : '') }}</div>
             <div class="side-actions">
               <button type="button" class="side-btn" [title]="'nav.logout' | translate" (click)="logout()">{{ 'nav.logout' | translate }}</button>
@@ -75,6 +83,8 @@ import { ToastComponent } from './shared/toast.component';
     <app-toast />
   `,
   styles: [`
+    .unread-pill { margin-left: auto; font-style: normal; font-size: 11px; font-weight: 700;
+      background: var(--brand-yellow); color: #3b2f00; border-radius: 999px; padding: 1px 7px; }
     .lang-switcher { display: flex; gap: 4px; padding: 8px 0 0; }
     .lang-btn { padding: 2px 7px; font-size: 11px; border: 1px solid rgba(255,255,255,.3);
       border-radius: 4px; background: transparent; color: inherit; cursor: pointer; opacity: .7; }
@@ -90,6 +100,8 @@ export class AppComponent {
   private api = inject(ApiService);
 
   readonly langs: AppLang[] = ['ru', 'en', 'sr'];
+  /** Непрочитанные уведомления офиса (изменения таблицы и пр.). */
+  readonly unread = signal(0);
 
   constructor() {
     effect(() => {
@@ -106,8 +118,15 @@ export class AppComponent {
     this.router.events
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((e) => {
-        if (e instanceof NavigationEnd) this.currentUrl.set(e.urlAfterRedirects);
+        if (e instanceof NavigationEnd) {
+          this.currentUrl.set(e.urlAfterRedirects);
+          this.refreshUnread();
+        }
       });
+    // опрос уведомлений: колокольчик в меню обновляется без перезагрузки
+    interval(60000)
+      .pipe(startWith(0), switchMap(() => this.api.notifications$()), takeUntilDestroyed(this.destroyRef))
+      .subscribe({ next: (r) => this.unread.set(r.unread), error: () => undefined });
   }
 
   menu = signal(false);
@@ -155,12 +174,21 @@ export class AppComponent {
       titleKey: 'nav.groupOther',
       items: [
         { path: 'suppliers', icon: '🚚', labelKey: 'nav.suppliers' },
+        { path: 'sheet-changes', icon: '📝', labelKey: 'nav.sheetChanges' },
         { path: 'points', icon: '🏪', labelKey: 'nav.points' },
         { path: 'users', icon: '👤', labelKey: 'nav.users', admin: true },
         { path: 'settings', icon: '⚙️', labelKey: 'nav.settings', admin: true },
       ],
     },
   ];
+
+  private refreshUnread(): void {
+    if (!this.auth.user()) return;
+    this.api.notifications$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (r) => this.unread.set(r.unread),
+      error: () => undefined,
+    });
+  }
 
   logout(): void {
     this.auth.logout$().subscribe(() => {

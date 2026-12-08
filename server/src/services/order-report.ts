@@ -9,9 +9,8 @@ import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
 import { packagingLabel, packagingWeight } from './packagings';
 import { productionSettings, type ProductionSettings } from './settings';
-import { issueOrderDocument, loadIssuedDocuments, storesWithOrders, type IssuedDocument } from './order-documents';
+import { loadIssuedDocuments, type IssuedDocument } from './order-documents';
 import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report-units';
-import type { Actor } from './audit';
 
 export { reportQuantity } from './order-report-units';
 export type { ReportUnit, PriceBasis, Dimension } from './order-report-units';
@@ -87,6 +86,11 @@ export interface ReportDoc {
   vatRate: number;
   /** По какой цене построен документ: продажная или себестоимость. */
   priceMode: ReportPriceMode;
+  /** Момент фиксации; null — документ ещё не выписан и показывает живые данные. */
+  issuedAt?: string | null;
+  editedAt?: string | null;
+  editedLogin?: string | null;
+  editReason?: string | null;
 }
 
 /** Цена в документе: продажная (как в каталоге) или себестоимость из техкарты. */
@@ -192,6 +196,10 @@ function renderIssuedDocument(
     weightKg,
     vatRate: doc.vatRate,
     priceMode,
+    issuedAt: doc.issuedAt,
+    editedAt: doc.editedAt ?? null,
+    editedLogin: doc.editedLogin ?? null,
+    editReason: doc.editReason ?? null,
   };
 }
 
@@ -202,24 +210,11 @@ export async function orderReport(
   vatRate: number = VAT_RATE,
   lang: ReportLang = 'sr',
   /** true — отдавать себестоимость строк (только офисный отчёт, для маржи). */
-  includeCost = false,
-  actor: Actor | null = null,
-  /** false — только показать уже выписанное, не фиксируя новый документ (магазинный кабинет). */
-  allowIssue = true
+  includeCost = false
 ): Promise<{ documents: ReportDoc[] }> {
-  // Сначала добираем номера документов, затем строим отчёт.
+  // Номера документов — как раньше; фиксацию делает планировщик в 23:59 дня доставки.
   await ensureDeliveryDocNumbers(deliveryDate);
   const supplier = reportSupplier(await productionSettings());
-  // Выписываем только сегодняшние и будущие доставки (печать). Прошлое фиксируется бэкфиллом,
-  // чтобы просмотр архива не «замораживал» старый документ с текущими ценами.
-  const now = new Date();
-  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  if (allowIssue && deliveryDate >= todayIso) {
-    const targets = storeId != null ? [storeId] : await storesWithOrders(deliveryDate);
-    for (const sid of targets) {
-      await issueOrderDocument({ deliveryDate, storeId: sid, supplier, vatRate, actor });
-    }
-  }
   const issued = await loadIssuedDocuments(deliveryDate, storeId);
   if (issued.length) {
     return { documents: issued.map((d) => renderIssuedDocument(d, priceMode, lang, includeCost)) };

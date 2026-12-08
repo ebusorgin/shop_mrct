@@ -710,6 +710,28 @@ export class ReportsChartsComponent {
     );
   });
 
+  /** Топ позиций сырья: приход против списания в деньгах. */
+  readonly flowChart = computed<ChartFrame | null>(() => {
+    const d = this.data();
+    const rows = d?.stock.flow ?? [];
+    if (!d || !rows.length) return null;
+    const short = (s: string): string => (s.length > 15 ? `${s.slice(0, 14)}…` : s);
+    return buildChart(
+      rows.map((r) => short(r.name)),
+      [
+        { name: 'Приход', color: C.prof, kind: 'bar', fmt: 'money', values: rows.map((r) => r.receivedValue) },
+        { name: 'Списание', color: C.red, kind: 'bar', fmt: 'money', values: rows.map((r) => r.writtenValue) },
+      ],
+      {
+        h: 260,
+        tipLabels: rows.map(
+          (r) =>
+            `${r.name}: приход ${money(r.receivedValue)} (${grouped(r.receivedQty, 1)} ${r.unit}), списание ${money(r.writtenValue)} (${grouped(r.writtenQty, 1)} ${r.unit})`
+        ),
+      }
+    );
+  });
+
   /** Есть ли что показывать на кольце возраста запасов. */
   readonly hasAging = computed(() => (this.data()?.stock.aging.buckets ?? []).some((b) => b.value > 0));
 

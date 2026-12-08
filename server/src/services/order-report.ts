@@ -9,6 +9,12 @@ import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
 import { packagingLabel, packagingWeight } from './packagings';
 import { productionSettings, type ProductionSettings } from './settings';
+import { issueOrderDocument, loadIssuedDocuments, storesWithOrders, type IssuedDocument } from './order-documents';
+import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report-units';
+import type { Actor } from './audit';
+
+export { reportQuantity } from './order-report-units';
+export type { ReportUnit, PriceBasis, Dimension } from './order-report-units';
 
 export const VAT_RATE = 20;
 
@@ -30,15 +36,6 @@ export function reportSupplier(prod: ProductionSettings): ReportSupplier {
     account: prod.accounts[0] ?? '',
   };
 }
-
-/** Единица количества в документе: кг/л/шт или порция — как задана база цены в фасовке. */
-export type ReportUnit = 'kg' | 'l' | 'kom' | 'porcija';
-
-/** За что указана цена фасовки: кг/л/шт, порция (упаковка) или штука. */
-export type PriceBasis = 'unit' | 'portion' | 'piece';
-
-/** Размерность единицы техкарты. */
-export type Dimension = 'mass' | 'volume' | 'count';
 
 export interface ReportLine {
   /** id фасовки — стабильный ключ строки для ручного порядка (в печать не выводится). */
@@ -136,39 +133,67 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-function unitOf(dimension: Dimension): ReportUnit {
-  if (dimension === 'mass') return 'kg';
-  if (dimension === 'volume') return 'l';
-  return 'kom';
-}
+export type ReportLang = 'ru' | 'en' | 'sr';
 
-/**
- * Количество в единицах, за которые указана цена фасовки:
- * кг/л (unit, вес/объём), порции (portion, упаковки), штуки (piece).
- * Для штучной продукции цена за штуку — это количество штук в упаковках;
- * для весовой «за штуку» считаем одну упаковку одной штукой.
- * Общий для отчёта-отгрузки и архива заказов: единицы на экране и в документе
- * должны совпадать.
- */
-export function reportQuantity(
-  qty: number,
-  qtyBase: number,
-  priceBasis: PriceBasis,
-  dimension: Dimension
-): { unit: ReportUnit; qty: number } {
-  if (priceBasis === 'portion') {
-    return { unit: 'porcija', qty };
-  }
-  if (priceBasis === 'piece') {
-    return { unit: 'kom', qty: dimension === 'count' ? qty * qtyBase : qty };
-  }
+function renderIssuedDocument(
+  doc: IssuedDocument,
+  priceMode: ReportPriceMode,
+  lang: ReportLang,
+  includeCost: boolean
+): ReportDoc {
+  const lines: ReportLine[] = doc.lines.map((l) => {
+    const { unit, qty } = reportQuantity(l.packQty, l.qtyBase, l.priceBasis, l.dimension);
+    const price = priceMode === 'cost' ? l.cost : l.price;
+    const net = round2(qty * price);
+    const rate = doc.vatRate;
+    const vat = round2((net * rate) / 100);
+    const weightKg = l.dimension === 'count' ? 0 : Math.round(l.packQty * l.qtyBase) / 1000;
+    const cardName =
+      lang === 'ru' ? l.name : lang === 'en' ? l.nameEn || l.name : l.nameSr || l.name;
+    const packaging = l.packName?.trim() || packagingWeight(l.qtyBase, l.unitCode);
+    const label = packagingLabel(cardName, packaging);
+    const name = label === cardName ? label : label.replace(/\s+г$/, '');
+    return {
+      packagingId: l.packagingId,
+      nodeId: l.nodeId,
+      name,
+      unit,
+      qty,
+      packQty: l.packQty,
+      price,
+      vatRate: rate,
+      net,
+      vat,
+      gross: round2(net + vat),
+      ...(includeCost ? { cost: l.cost, costTotal: round2(qty * l.cost) } : {}),
+      weightKg,
+      categoryId: l.categoryId,
+      categoryName: l.categoryName,
+      categoryColor: l.categoryColor,
+      categoryPosition: l.categoryPosition,
+    };
+  });
+  const net = round2(lines.reduce((a, l) => a + l.net, 0));
+  const vat = round2(lines.reduce((a, l) => a + l.vat, 0));
+  const gross = round2(lines.reduce((a, l) => a + l.gross, 0));
+  const weightKg = Math.round(lines.reduce((a, l) => a + l.weightKg, 0) * 1000) / 1000;
   return {
-    unit: unitOf(dimension),
-    qty: dimension === 'count' ? qty * qtyBase : (qty * qtyBase) / 1000,
+    orderId: doc.orderId,
+    storeId: doc.storeId,
+    number: `${doc.docYear ?? doc.deliveryDate.slice(0, 4)}-${doc.docNo ?? doc.orderId}`,
+    deliveryDate: doc.deliveryDate,
+    savedAt: doc.issuedAt,
+    supplier: doc.supplier,
+    buyer: doc.buyer,
+    lines,
+    net,
+    vat,
+    gross,
+    weightKg,
+    vatRate: doc.vatRate,
+    priceMode,
   };
 }
-
-export type ReportLang = 'ru' | 'en' | 'sr';
 
 export async function orderReport(
   deliveryDate: string,
@@ -177,11 +202,28 @@ export async function orderReport(
   vatRate: number = VAT_RATE,
   lang: ReportLang = 'sr',
   /** true — отдавать себестоимость строк (только офисный отчёт, для маржи). */
-  includeCost = false
+  includeCost = false,
+  actor: Actor | null = null,
+  /** false — только показать уже выписанное, не фиксируя новый документ (магазинный кабинет). */
+  allowIssue = true
 ): Promise<{ documents: ReportDoc[] }> {
   // Сначала добираем номера документов, затем строим отчёт.
   await ensureDeliveryDocNumbers(deliveryDate);
   const supplier = reportSupplier(await productionSettings());
+  // Выписываем только сегодняшние и будущие доставки (печать). Прошлое фиксируется бэкфиллом,
+  // чтобы просмотр архива не «замораживал» старый документ с текущими ценами.
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (allowIssue && deliveryDate >= todayIso) {
+    const targets = storeId != null ? [storeId] : await storesWithOrders(deliveryDate);
+    for (const sid of targets) {
+      await issueOrderDocument({ deliveryDate, storeId: sid, supplier, vatRate, actor });
+    }
+  }
+  const issued = await loadIssuedDocuments(deliveryDate, storeId);
+  if (issued.length) {
+    return { documents: issued.map((d) => renderIssuedDocument(d, priceMode, lang, includeCost)) };
+  }
   const { rows } = await pool.query<ReportRow>(
     `select o.id as "orderId",
             o.doc_no as "docNo",

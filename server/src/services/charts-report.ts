@@ -179,6 +179,16 @@ export interface ChartsReport {
       qty: number;
     }[];
     turnover: { key: string; label: string; cogs: number; avgStock: number; turns: number | null; days: number | null }[];
+    /** Приход и списание по позициям сырья за период (топ по обороту в деньгах). */
+    flow: {
+      name: string;
+      unit: string;
+      category: string;
+      receivedQty: number;
+      receivedValue: number;
+      writtenQty: number;
+      writtenValue: number;
+    }[];
     movements: number;
     firstMovement: string | null;
   };
@@ -471,6 +481,7 @@ async function movementDays(until: string): Promise<DayMovement[]> {
 }
 
 const DOC_TYPE_LABEL: Record<string, string> = {
+  store_delivery: 'Списание по доставке',
   delivery_writeoff: 'Списание по доставке',
   map_batch: 'Выпуск партии',
   map_ship: 'Отгрузка готового',
@@ -964,7 +975,7 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
   }
 
   // --- склад, закупки и списания ---
-  const [stock, aging, movements, breakdown, writeoffReasons, writeoffDays, purchaseRows] = await Promise.all([
+  const [stock, aging, movements, breakdown, writeoffReasons, writeoffDays, purchaseRows, flow] = await Promise.all([
     stockRows(),
     agingRows(),
     movementDays(to),
@@ -996,6 +1007,7 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
       )
       .then((r) => r.rows),
     loadPurchases(from, to),
+    flowRows(from, to),
   ]);
 
   const stockTotal = round2(stock.reduce((a, s) => a + s.value, 0));
@@ -1096,7 +1108,33 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
     writeoffReasons,
     writeoffDays,
     purchaseRows,
+    flow,
   });
+}
+
+/** Приход и списание по видам сырья: топ позиций по денежному обороту за период. */
+async function flowRows(
+  from: string,
+  to: string
+): Promise<ChartsReport['stock']['flow']> {
+  const { rows } = await pool.query<ChartsReport['stock']['flow'][number]>(
+    `select m.name, u.code as unit, coalesce(c.name, 'Без категории') as category,
+            coalesce(sum(mv.qty) filter (where mv.type = 'receipt'), 0)::float8 as "receivedQty",
+            coalesce(sum(mv.qty * mv.unit_cost) filter (where mv.type = 'receipt'), 0)::float8 as "receivedValue",
+            coalesce(-sum(mv.qty) filter (where mv.type = 'writeoff'), 0)::float8 as "writtenQty",
+            coalesce(-sum(mv.qty * mv.unit_cost) filter (where mv.type = 'writeoff'), 0)::float8 as "writtenValue"
+       from movements mv
+       join materials m on m.id = mv.product_id
+       join units u on u.id = m.unit_id
+       left join material_categories c on c.id = m.category_id
+      where mv.created_at::date between $1::date and $2::date
+      group by 1, 2, 3
+      order by (coalesce(sum(mv.qty * mv.unit_cost) filter (where mv.type = 'receipt'), 0)
+              + coalesce(-sum(mv.qty * mv.unit_cost) filter (where mv.type = 'writeoff'), 0)) desc
+      limit 12`,
+    [from, to]
+  );
+  return rows;
 }
 
 /** Нулевая точка для парной оси: периода сравнения короче, чем текущий. */
@@ -1244,6 +1282,7 @@ interface BuildInput {
   writeoffReasons: { code: string; cost: number; qty: number; docs: number }[];
   writeoffDays: { d: string; cost: number; qty: number; docs: number }[];
   purchaseRows: PurchaseRows;
+  flow: ChartsReport['stock']['flow'];
 }
 
 /** Собираем финальный ответ: оставшиеся производные ряды и подписи. */
@@ -1251,7 +1290,7 @@ function buildReport(input: BuildInput): ChartsReport {
   const {
     from, to, prev, lastYear, currency, gran, keys, current, previous, yearAgo, catalogs, stores, items, abc, xyz, matrix,
     breakdown, stock, stockTotal, byCategoryMap, agingOrder, agingTotals, agingByCategory, movements, trend,
-    bucketDays, writeoffReasons, writeoffDays, purchaseRows,
+    bucketDays, writeoffReasons, writeoffDays, purchaseRows, flow,
   } = input;
 
   const purchaseTotal = round2(purchaseRows.months.reduce((a, r) => a + Number(r.net), 0));
@@ -1342,6 +1381,7 @@ function buildReport(input: BuildInput): ChartsReport {
       },
       trend,
       turnover: turnoverRows(trend, bucketDays),
+      flow,
       movements: movements.length,
       firstMovement: movements.length ? movements[0].d : null,
     },

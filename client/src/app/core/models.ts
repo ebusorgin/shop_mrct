@@ -1094,6 +1094,129 @@ export interface SupplierInvoiceDetail {
   items: SupplierInvoiceItem[];
 }
 
+/** Материал поставщика с ценой за единицу отображения (кг/л/шт). */
+export interface SupplierAnalyticsMaterial {
+  materialId: number;
+  name: string;
+  unit: string;
+  category: string;
+  qty: number;
+  net: number;
+  price: number;
+  prevPrice: number | null;
+  priceDeltaPct: number | null;
+  sharePct: number;
+}
+
+export interface SupplierAnalyticsDoc {
+  number: string;
+  date: string;
+  net: number;
+  gross: number;
+  status: string;
+}
+
+export interface SupplierAnalyticsPhoto {
+  id: number;
+  number: string;
+  date: string;
+  gross: number | null;
+  sourceFile: string | null;
+}
+
+export type SupplierKind = 'external' | 'own';
+export type SupplierInsightSeverity = 'info' | 'warn' | 'risk';
+
+export interface SupplierAnalyticsRow {
+  id: number | null;
+  code: string | null;
+  name: string;
+  kind: SupplierKind;
+  requisites: {
+    address: string | null;
+    pib: string | null;
+    mb: string | null;
+    accounts: string[];
+    gln: string | null;
+    contact: string | null;
+    phone: string | null;
+    email: string | null;
+    filled: { pib: boolean; mb: boolean; accounts: boolean; gln: boolean; contact: boolean };
+  };
+  docs: number;
+  net: number;
+  sharePct: number;
+  avgCheck: number | null;
+  first: string | null;
+  last: string | null;
+  daysSince: number | null;
+  intervalDays: number | null;
+  months: number[];
+  trendPct: number | null;
+  categories: string[];
+  materials: number;
+  topMaterials: SupplierAnalyticsMaterial[];
+  recentDocs: SupplierAnalyticsDoc[];
+  photoInvoices: SupplierAnalyticsPhoto[];
+  dictionary: { memory: number; codes: number; matchedMaterials: number };
+}
+
+export interface SupplierAnalyticsInsight {
+  code: string;
+  severity: SupplierInsightSeverity;
+  text: string;
+  supplierName: string | null;
+}
+
+export interface SupplierPriceOffer {
+  supplier: string;
+  lastPrice: number;
+  lastDate: string;
+  price: number;
+  qty: number;
+  net: number;
+  deltaPct: number;
+}
+
+export interface SupplierPriceRow {
+  materialId: number;
+  name: string;
+  unit: string;
+  category: string;
+  offers: SupplierPriceOffer[];
+  medianPrice: number;
+  bestPrice: number;
+  bestSupplier: string;
+  overspend: number;
+}
+
+export interface SupplierPriceCompare {
+  from: string;
+  to: string;
+  categories: string[];
+  rows: SupplierPriceRow[];
+  totals: { materials: number; suppliers: number; potentialSavings: number };
+}
+
+export interface SupplierAnalytics {
+  from: string;
+  to: string;
+  monthLabels: string[];
+  totals: {
+    suppliers: number;
+    withPurchases: number;
+    active90: number;
+    net: number;
+    docs: number;
+    top3SharePct: number;
+    withoutPib: number;
+    ownStores: number;
+    photoInvoices: number;
+  };
+  rows: SupplierAnalyticsRow[];
+  insights: SupplierAnalyticsInsight[];
+}
+
 /** ---------- Ручное списание склада по доставке ---------- */
 
 export interface DeliveryWriteoffLine {
@@ -1636,6 +1759,15 @@ export interface ChartsReport {
       avgStock: number;
       turns: number | null;
       days: number | null;
+    }[];
+    flow: {
+      name: string;
+      unit: string;
+      category: string;
+      receivedQty: number;
+      receivedValue: number;
+      writtenQty: number;
+      writtenValue: number;
     }[];
     movements: number;
     firstMovement: string | null;

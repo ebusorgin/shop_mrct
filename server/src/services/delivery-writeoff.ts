@@ -1,19 +1,17 @@
 /**
  * Ручное списание склада по доставке магазинам.
  *
- * Заказы магазинов на дату состоят из фасовок узлов карты. Для каждой фасовки берём её вес/объём
- * (qty_base) и количество упаковок — получаем количество в единице узла. Дальше граф карты
- * раскрывает рецепт в чистое сырьё (с учётом полуфабрикатов и потерь), и со склада списываются
- * продукты по средней себестоимости.
- *
- * Списание фиксируется в store_delivery_writeoffs: повторно на ту же дату/магазин кнопка
- * не сработает. Пока это единственный, ручной способ — автоматику не включаем.
+ * Заказы магазинов на дату состоят из фасовок (product_skus). Вес/количество фасовки — qty_base;
+ * количество упаковок × qty_base даёт выпуск продукта. Рецептура (product_nodes, с полуфабрикатами
+ * и потерями) раскрывается в чистое сырьё, и со склада списываются партии по FIFO: сначала самые
+ * ранние приходы. Списание фиксируется в store_delivery_writeoffs; повторно на ту же дату/магазин
+ * кнопка не сработает.
  */
 import { PoolClient } from 'pg';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
-import { applyMovement } from './stock';
-import { expandNodeNeedTx } from './map-production';
+import { fifoPreview, writeoffFifo } from './stock';
+import { expandProductNeedTx } from './recipe-need';
 import { auditTx, type Actor } from './audit';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -24,12 +22,15 @@ export interface WriteoffLine {
   name: string;
   unitCode: string;
   qty: number;
+  /** Средняя цена списания по FIFO-партиям. */
   unitCost: number;
   cost: number;
   /** Текущий остаток на складе в базовых единицах (0 — нет строки/пусто). */
   stockQty: number;
   /** Хватает ли остатка на списание именно сейчас. */
   enough: boolean;
+  /** Сколько партий будет затронуто. */
+  lots: number;
 }
 
 export interface WriteoffOrder {
@@ -75,6 +76,8 @@ export interface WriteoffResult {
   positions: number;
   totalCost: number;
   orders: number;
+  /** Сколько строк журнала создано (одна на каждую забранную партию). */
+  movements: number;
 }
 
 interface OrderRow {
@@ -85,7 +88,7 @@ interface OrderRow {
   docNo: string | null;
   qty: number;
   qtyBase: number;
-  nodeId: number;
+  productId: number;
   cardName: string;
 }
 
@@ -101,6 +104,11 @@ function storeParam(storeId: number | null | undefined): number | null {
   if (storeId == null) return null;
   if (!Number.isInteger(storeId) || storeId <= 0) throw new ApiError(400, 'storeId: требуется целое положительное число');
   return storeId;
+}
+
+/** Момент списания — вечер дня доставки: так движения ложатся в историю, а не на «сегодня». */
+function writeoffAt(date: string): Date {
+  return new Date(`${date}T18:00:00`);
 }
 
 async function loadRecords(client: PoolClient, date: string): Promise<WriteoffRecord[]> {
@@ -125,16 +133,15 @@ async function loadOrderRows(client: PoolClient, date: string, storeId: number |
   const { rows } = await client.query<OrderRow>(
     `select o.id as "orderId", o.store_id as "storeId", s.code as "storeCode", s.name as "storeName",
             o.doc_no::text as "docNo",
-            i.qty, pk.qty_base::float8 as "qtyBase",
-            n.id as "nodeId", coalesce(pk.title, n.name) as "cardName"
+            i.qty::float8 as qty, pk.qty_base::float8 as "qtyBase",
+            pk.product_id as "productId", pk.name as "cardName"
        from store_orders o
        join stores s on s.id = o.store_id
        join store_order_items i on i.order_id = o.id
-       join prod_packagings pk on pk.id = i.packaging_id
-       join prod_nodes n on n.id = pk.node_id
+       join product_skus pk on pk.id = i.packaging_id
       where o.delivery_date = $1::date
         and ($2::int is null or o.store_id = $2)
-      order by s.code, o.id, n.name`,
+      order by s.code, o.id, pk.name`,
     [date, storeId]
   );
   return rows;
@@ -142,7 +149,7 @@ async function loadOrderRows(client: PoolClient, date: string, storeId: number |
 
 /**
  * Раскрывает все заказы даты в потребность чистого сырья.
- * Возвращает и заказы (для подписи), и потребность productId -> количество в базовых единицах.
+ * Возвращает заказы (для подписи) и потребность materialId -> количество в базовых единицах.
  */
 async function buildNeeds(
   client: PoolClient,
@@ -157,16 +164,16 @@ async function buildNeeds(
     );
   }
 
-  const byNode = new Map<number, { name: string; out: number }>();
+  const byProduct = new Map<number, { name: string; out: number }>();
   const orders = new Map<number, WriteoffOrder>();
   for (const r of rows) {
     const out = r.qty * r.qtyBase;
     if (!(out > 0)) {
       throw new ApiError(400, `Не удалось посчитать количество для «${r.cardName}»: проверьте вес фасовки`);
     }
-    const node = byNode.get(r.nodeId) ?? { name: r.cardName, out: 0 };
-    node.out += out;
-    byNode.set(r.nodeId, node);
+    const item = byProduct.get(r.productId) ?? { name: r.cardName, out: 0 };
+    item.out += out;
+    byProduct.set(r.productId, item);
 
     let order = orders.get(r.orderId);
     if (!order) {
@@ -184,66 +191,56 @@ async function buildNeeds(
   }
 
   const need = new Map<number, number>();
-  for (const [nodeId, info] of byNode) {
-    let raw: { productId: number; qty: number }[];
+  for (const [productId, info] of byProduct) {
+    let raw: { materialId: number; qty: number }[];
     try {
-      raw = await expandNodeNeedTx(client, nodeId, round3(info.out));
+      raw = await expandProductNeedTx(client, productId, round3(info.out));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       throw new ApiError(400, `Не удалось раскрыть рецепт «${info.name}»: ${msg}`);
     }
-    for (const n of raw) need.set(n.productId, (need.get(n.productId) ?? 0) + n.qty);
+    for (const n of raw) need.set(n.materialId, (need.get(n.materialId) ?? 0) + n.qty);
   }
 
   return { orders: [...orders.values()], need };
 }
 
 async function productLines(client: PoolClient, need: Map<number, number>): Promise<WriteoffLine[]> {
-  const ids = [...need.keys()];
+  const ids = [...need.keys()].sort((a, b) => a - b);
   if (!ids.length) return [];
   const { rows } = await client.query(
-    `select p.id, p.name, u.code as "unitCode", coalesce(st.avg_cost, 0)::float8 as "avgCost",
-            coalesce(st.qty, 0)::float8 as "stockQty", (st.product_id is not null) as "hasStock"
-       from products p
-       join units u on u.id = p.unit_id
-       left join stock st on st.product_id = p.id
-      where p.id = any($1::int[])`,
+    `select m.id, m.name, u.code as "unitCode"
+       from materials m join units u on u.id = m.unit_id
+      where m.id = any($1::int[])`,
     [ids]
   );
-  const byId = new Map<number, { name: string; unitCode: string; avgCost: number; stockQty: number; hasStock: boolean }>(
-    rows.map((r: { id: number; name: string; unitCode: string; avgCost: number; stockQty: number; hasStock: boolean }) => [
-      r.id,
-      {
-        name: r.name,
-        unitCode: r.unitCode,
-        avgCost: Number(r.avgCost),
-        stockQty: Number(r.stockQty),
-        hasStock: !!r.hasStock,
-      },
-    ])
+  const byId = new Map<number, { name: string; unitCode: string }>(
+    rows.map((r: { id: number; name: string; unitCode: string }) => [Number(r.id), { name: r.name, unitCode: r.unitCode }])
   );
   const lines: WriteoffLine[] = [];
   for (const [productId, qty] of need) {
     const info = byId.get(productId);
-    if (!info) throw new ApiError(400, `Продукт #${productId} из техкарты не найден в номенклатуре`);
+    if (!info) throw new ApiError(400, `Сырьё #${productId} из техкарты не найдено в номенклатуре`);
     const q = round3(qty);
-    const cost = round2(q * info.avgCost);
+    const fifo = await fifoPreview(client, productId, q);
+    const cost = round2(fifo.cost);
     lines.push({
       productId,
       name: info.name,
       unitCode: info.unitCode,
       qty: q,
-      unitCost: info.avgCost,
+      unitCost: q > 0 ? round2(fifo.cost / q) : 0,
       cost,
-      stockQty: round3(info.stockQty),
-      enough: info.hasStock && info.stockQty + 1e-9 >= q,
+      stockQty: round3(fifo.stockQty),
+      enough: fifo.enough,
+      lots: fifo.takes.length,
     });
   }
   lines.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   return lines;
 }
 
-/** Предпросмотр: что именно уйдёт со склада и во сколько это оценивается по средней. */
+/** Предпросмотр: что именно уйдёт со склада, из каких партий и во сколько это оценивается. */
 export async function deliveryWriteoffPreview(
   rawDate: string,
   rawStoreId: number | null | undefined
@@ -276,7 +273,7 @@ export async function deliveryWriteoffStatus(rawDate: string): Promise<{ date: s
 }
 
 /**
- * Списание: фиксируем запись, блокируем склад, пишем движения writeoff по средней себестоимости.
+ * Списание: фиксируем запись, забираем партии по FIFO и пишем движения writeoff.
  * Повтор на ту же дату/магазин невозможен; недостаток остатка откатывает всё.
  */
 export async function postDeliveryWriteoff(
@@ -288,6 +285,7 @@ export async function postDeliveryWriteoff(
 ): Promise<WriteoffResult> {
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
+  const at = writeoffAt(date);
 
   return runTx(async (client) => {
     // конкурентные нажатия: блокируем существующие записи даты
@@ -314,9 +312,9 @@ export async function postDeliveryWriteoff(
     }
 
     const { rows: head } = await client.query(
-      `insert into store_delivery_writeoffs (delivery_date, store_id, note, created_by, created_login, positions)
-       values ($1::date, $2, $3, $4, $5, $6) returning id`,
-      [date, storeId, note, actor?.id ?? null, actor?.login ?? 'system', lines.length]
+      `insert into store_delivery_writeoffs (delivery_date, store_id, note, created_by, created_login, positions, created_at)
+       values ($1::date, $2, $3, $4, $5, $6, $7) returning id`,
+      [date, storeId, note, actor?.id ?? null, actor?.login ?? 'system', lines.length, at]
     );
     const writeoffId = Number(head[0].id);
 
@@ -324,18 +322,19 @@ export async function postDeliveryWriteoff(
     await client.query('select 1 from stock where product_id = any($1::int[]) for update', [productIds]);
 
     let totalCost = 0;
+    let movements = 0;
     for (const line of lines) {
-      totalCost += line.cost;
-      await applyMovement(client, {
+      const res = await writeoffFifo(client, {
         productId: line.productId,
-        type: 'writeoff',
-        delta: -line.qty,
-        unitCost: line.unitCost,
+        qty: line.qty,
         docType: 'store_delivery',
         docId: writeoffId,
         comment: `Доставка ${date}${storeId == null ? ' · все магазины' : ` · магазин #${storeId}`}`,
         actor,
+        at,
       });
+      totalCost += res.cost;
+      movements += res.takes.length;
     }
     totalCost = round2(totalCost);
     await client.query('update store_delivery_writeoffs set cost_total = $2 where id = $1', [writeoffId, totalCost]);
@@ -349,6 +348,6 @@ export async function postDeliveryWriteoff(
       details: { date, storeId, writeoffId, orders: orders.length, stores: stores.size, positions: lines.length, totalCost },
     });
 
-    return { id: writeoffId, date, storeId, positions: lines.length, totalCost, orders: orders.length };
+    return { id: writeoffId, date, storeId, positions: lines.length, totalCost, orders: orders.length, movements };
   });
 }

@@ -260,6 +260,18 @@ export class ApiService {
 
   // ---- поставщики и накладные (только чтение) ----
   suppliers$(): Observable<M.SupplierCard[]> { return this.http.get<M.SupplierCard[]>(`${this.base}/suppliers`); }
+  /** Кабинет закупок: KPI, поставщики, цены, словарь, инсайты. */
+  /** Сравнение цен по поставщикам: только чтение проведённых накладных. */
+  supplierPriceCompare$(params: { from: string; to: string; category?: string | null; minSuppliers?: number }): Observable<M.SupplierPriceCompare> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.category) hp = hp.set('category', params.category);
+    if (params.minSuppliers != null) hp = hp.set('minSuppliers', String(params.minSuppliers));
+    return this.http.get<M.SupplierPriceCompare>(`${this.base}/suppliers/price-compare`, { params: hp });
+  }
+  supplierAnalytics$(params: { from: string; to: string; kind: 'all' | M.SupplierKind }): Observable<M.SupplierAnalytics> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to).set('kind', params.kind);
+    return this.http.get<M.SupplierAnalytics>(`${this.base}/suppliers/analytics`, { params: hp });
+  }
   supplierInvoice$(id: number): Observable<M.SupplierInvoiceDetail> {
     return this.http.get<M.SupplierInvoiceDetail>(`${this.base}/suppliers/invoices/${id}`);
   }

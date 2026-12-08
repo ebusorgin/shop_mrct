@@ -344,6 +344,23 @@ create table if not exists movements (
   user_login text
 );
 
+-- ---------- Партии склада (FIFO) ----------
+-- Каждый приход создаёт партию со своим сроком и ценой; списание забирает более ранние партии.
+create table if not exists stock_lots (
+  id          bigserial primary key,
+  product_id  int not null,
+  received_on date not null,
+  qty         numeric not null,
+  qty_left    numeric not null,
+  unit_cost   numeric not null default 0,
+  doc_type    text,
+  doc_id      int,
+  note        text,
+  created_at  timestamptz not null default now()
+);
+create index if not exists stock_lots_fifo_idx on stock_lots (product_id, received_on, id);
+alter table movements add column if not exists lot_id bigint references stock_lots(id);
+
 -- Старая модель полуфабрикатов и техкарт удалена; рецептуры живут в products/product_nodes.
 
 -- ---------- Приходные накладные ----------
@@ -1151,6 +1168,29 @@ comment on table doc_counters is
 
 comment on table store_order_items is
   'Позиции заказа магазина: фасовка карты и целое количество упаковок, а также слепки цены, себестоимости, названия и единицы на дату доставки.';
+
+-- ---------- Выписанные документы-отгрузки (Otpremnica) ----------
+-- Снапшот фиксируется при первой печати: правки цен и названий не меняют подписанный документ.
+create table if not exists order_documents (
+  id            bigserial primary key,
+  delivery_date date not null,
+  store_id      int not null references stores(id) on delete cascade,
+  order_id      int references store_orders(id) on delete cascade,
+  doc_no        int,
+  doc_year      int,
+  issued_at     timestamptz not null default now(),
+  issued_by     int,
+  issued_login  text,
+  vat_rate      numeric not null default 20,
+  supplier      jsonb not null,
+  buyer         jsonb not null,
+  lines         jsonb not null,
+  net           numeric not null default 0,
+  vat           numeric not null default 0,
+  gross         numeric not null default 0
+);
+create unique index if not exists order_documents_uniq on order_documents (delivery_date, store_id);
+create index if not exists order_documents_date_idx on order_documents (delivery_date desc);
 
 comment on table store_delivery_writeoffs is
   'Факты ручного списания сырья по доставке: дата, магазин (null — все магазины даты), стоимость, число позиций, автор и заметка. Повтор на ту же дату и магазин запрещён.';

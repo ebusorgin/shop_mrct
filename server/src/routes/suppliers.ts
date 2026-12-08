@@ -9,8 +9,32 @@
 import { Router } from 'express';
 import { pool } from '../db';
 import { ApiError, wrap } from '../http';
+import { periodParams, supplierAnalytics, type SupplierKind } from '../services/supplier-analytics';
+import { supplierPriceCompare } from '../services/supplier-price-compare';
 
 export const suppliersRouter = Router();
+
+/**
+ * Аналитика закупок: KPI, сравнимая таблица, карточка поставщика, инсайты.
+ * kind: all | external | own (наши точки, которые присылают внутренние накладные).
+ */
+/** Сравнение цен: по каждому материалу — предложения поставщиков и переплата. Только чтение. */
+suppliersRouter.get('/price-compare', wrap(async (req, res) => {
+  const { from, to } = periodParams(req.query.from, req.query.to);
+  const category = req.query.category == null || req.query.category === '' ? null : String(req.query.category);
+  const minSuppliers = req.query.minSuppliers == null ? 2 : Number(req.query.minSuppliers);
+  if (!Number.isInteger(minSuppliers) || minSuppliers < 1 || minSuppliers > 10) {
+    throw new ApiError(400, 'minSuppliers: целое от 1 до 10');
+  }
+  res.json(await supplierPriceCompare({ from, to, category, minSuppliers }));
+}));
+
+suppliersRouter.get('/analytics', wrap(async (req, res) => {
+  const { from, to } = periodParams(req.query.from, req.query.to);
+  const rawKind = String(req.query.kind ?? 'all');
+  if (!['all', 'external', 'own'].includes(rawKind)) throw new ApiError(400, 'kind: all, external или own');
+  res.json(await supplierAnalytics({ from, to, kind: rawKind as 'all' | SupplierKind }));
+}));
 
 interface InvoiceShort {
   id: number;

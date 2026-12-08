@@ -1,0 +1,252 @@
+/**
+ * Выписанные документы-отгрузки (Otpremnica).
+ *
+ * Документ фиксируется в момент первой печати/построения отчёта: цены, себестоимость,
+ * названия, фасовки, количество и реквизиты сохраняются в снапшот. Дальнейшие правки
+ * справочника не меняют уже выписанный документ — он подписан.
+ *
+ * Склад и заказы не затрагиваются: это только фиксация вида документа.
+ */
+import { pool, tx } from '../db';
+import { auditTx, type Actor } from './audit';
+import { reportQuantity, type Dimension, type PriceBasis } from './order-report-units';
+
+export interface IssuedSupplier {
+  name: string;
+  address: string;
+  pib: string;
+  mbr: string;
+  account: string;
+}
+
+export interface IssuedBuyer {
+  name: string;
+  address: string;
+  pib: string;
+  mbr: string;
+  account: string;
+}
+
+export interface IssuedLine {
+  packagingId: number;
+  nodeId: number;
+  name: string;
+  nameEn: string;
+  nameSr: string;
+  packName: string | null;
+  unitCode: string;
+  dimension: Dimension;
+  priceBasis: PriceBasis;
+  /** Упаковок в заказе. */
+  packQty: number;
+  qtyBase: number;
+  price: number;
+  cost: number;
+  categoryId: number | null;
+  categoryName: string;
+  categoryColor: string;
+  categoryPosition: number;
+}
+
+export interface IssuedDocument {
+  id: number;
+  deliveryDate: string;
+  storeId: number;
+  orderId: number;
+  docNo: number | null;
+  docYear: number | null;
+  issuedAt: string;
+  supplier: IssuedSupplier;
+  buyer: IssuedBuyer;
+  vatRate: number;
+  lines: IssuedLine[];
+  net: number;
+  vat: number;
+  gross: number;
+}
+
+const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+
+interface Row {
+  order_id: number;
+  doc_no: number | null;
+  doc_year: number | null;
+  store_id: number;
+  store_name: string;
+  store_address: string;
+  store_pib: string;
+  store_mbr: string;
+  store_account: string;
+  packaging_id: number;
+  qty: number;
+  node_id: number;
+  name: string;
+  name_en: string | null;
+  name_sr: string | null;
+  pack_name: string | null;
+  unit_code: string;
+  dimension: Dimension;
+  price_basis: PriceBasis;
+  qty_base: number;
+  price: number;
+  cost: number;
+  catalog_id: number | null;
+  catalog_name: string | null;
+  catalog_color: string | null;
+  catalog_position: number | null;
+}
+
+/** Выписать документ, если его ещё нет. Возвращает true, когда документ создан впервые. */
+export async function issueOrderDocument(input: {
+  deliveryDate: string;
+  storeId: number;
+  supplier: IssuedSupplier;
+  vatRate: number;
+  actor?: Actor | null;
+  /** Переопределение цен при восстановлении истории: skuId → {price, cost}. */
+  overrides?: Record<number, { price: number; cost: number }>;
+}): Promise<boolean> {
+  return tx(async (client) => {
+    const exists = await client.query(
+      'select 1 from order_documents where delivery_date = $1::date and store_id = $2',
+      [input.deliveryDate, input.storeId]
+    );
+    if (exists.rows.length) return false;
+
+    const { rows } = await client.query<Row>(
+      `select o.id as order_id, o.doc_no, o.doc_year,
+              s.id as store_id, s.name as store_name, coalesce(s.address,'') as store_address,
+              coalesce(s.pib,'') as store_pib, coalesce(s.mbr,'') as store_mbr, coalesce(s.account_no,'') as store_account,
+              i.packaging_id, i.qty::float8 as qty,
+              tc.id as node_id, tc.name, tc.name_en, tc.name_sr,
+              pk.name as pack_name, u.code as unit_code, u.dimension,
+              pk.price_basis, pk.qty_base::float8 as qty_base,
+              pk.price::float8 as price, pk.cost_price::float8 as cost,
+              tc.catalog_id, pc.name as catalog_name, pc.color as catalog_color, pc.position as catalog_position
+         from store_orders o
+         join stores s on s.id = o.store_id
+         join store_order_items i on i.order_id = o.id
+         join product_skus pk on pk.id = i.packaging_id
+         join products tc on tc.id = pk.product_id
+         join units u on u.id = tc.unit_id
+         left join product_catalogs pc on pc.id = tc.catalog_id
+        where o.delivery_date = $1::date and o.store_id = $2
+        order by coalesce(array_position(o.line_order, i.packaging_id), 2147483647),
+                 tc.name_sr nulls last, tc.name, pk.qty_base, i.qty`,
+      [input.deliveryDate, input.storeId]
+    );
+    if (!rows.length) return false;
+
+    const head = rows[0];
+    const buyer: IssuedBuyer = {
+      name: head.store_name,
+      address: head.store_address,
+      pib: head.store_pib,
+      mbr: head.store_mbr,
+      account: head.store_account,
+    };
+    const lines: IssuedLine[] = rows.map((r) => {
+      const override = input.overrides?.[Number(r.packaging_id)];
+      return {
+        packagingId: Number(r.packaging_id),
+        nodeId: Number(r.node_id),
+        name: r.name,
+        nameEn: r.name_en ?? '',
+        nameSr: r.name_sr ?? '',
+        packName: r.pack_name,
+        unitCode: r.unit_code,
+        dimension: r.dimension,
+        priceBasis: r.price_basis,
+        packQty: Number(r.qty),
+        qtyBase: Number(r.qty_base),
+        price: override?.price ?? Number(r.price),
+        cost: override?.cost ?? Number(r.cost),
+        categoryId: r.catalog_id == null ? null : Number(r.catalog_id),
+        categoryName: r.catalog_name ?? '',
+        categoryColor: r.catalog_color ?? '',
+        categoryPosition: r.catalog_position == null ? 9999 : Number(r.catalog_position),
+      };
+    });
+    // Итоги фиксируем по продажным ценам — так документ выписан.
+    let net = 0;
+    let vat = 0;
+    for (const l of lines) {
+      const q = reportQuantity(l.packQty, l.qtyBase, l.priceBasis, l.dimension).qty;
+      const lineNet = round2(q * l.price);
+      net = round2(net + lineNet);
+      vat = round2(vat + round2((lineNet * input.vatRate) / 100));
+    }
+    const inserted = await client.query<{ id: number }>(
+      `insert into order_documents
+         (delivery_date, store_id, order_id, doc_no, doc_year, vat_rate, supplier, buyer, lines, net, vat, gross, issued_by, issued_login)
+       values ($1::date, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14)
+       on conflict (delivery_date, store_id) do nothing
+       returning id`,
+      [
+        input.deliveryDate, input.storeId, head.order_id, head.doc_no, head.doc_year, input.vatRate,
+        JSON.stringify(input.supplier), JSON.stringify(buyer), JSON.stringify(lines),
+        net, vat, round2(net + vat), input.actor?.id ?? null, input.actor?.login ?? 'system',
+      ]
+    );
+    if (!inserted.rows.length) return false;
+    await auditTx(client, input.actor ?? null, {
+      action: 'create',
+      entity: 'store_order',
+      entityId: Number(inserted.rows[0].id),
+      title: `Otpremnica ${head.doc_year ?? input.deliveryDate.slice(0, 4)}-${head.doc_no ?? head.order_id} от ${input.deliveryDate} выписана`,
+      details: { storeId: input.storeId, lines: lines.length, net, gross: round2(net + vat) },
+    });
+    return true;
+  });
+}
+
+interface DocRow {
+  id: number;
+  delivery_date: string;
+  store_id: number;
+  order_id: number;
+  doc_no: number | null;
+  doc_year: number | null;
+  issued_at: Date;
+  vat_rate: number;
+  supplier: IssuedSupplier;
+  buyer: IssuedBuyer;
+  lines: IssuedLine[];
+}
+
+/** Загрузить выписанные документы даты (все или одного магазина). */
+export async function loadIssuedDocuments(deliveryDate: string, storeId: number | null): Promise<IssuedDocument[]> {
+  const { rows } = await pool.query<DocRow>(
+    `select id, to_char(delivery_date,'YYYY-MM-DD') as delivery_date, store_id, order_id, doc_no, doc_year,
+            issued_at, vat_rate::float8 as vat_rate, supplier, buyer, lines
+       from order_documents
+      where delivery_date = $1::date and ($2::int is null or store_id = $2)
+      order by store_id`,
+    [deliveryDate, storeId]
+  );
+  return rows.map((r) => ({
+    id: Number(r.id),
+    deliveryDate: r.delivery_date,
+    storeId: Number(r.store_id),
+    orderId: Number(r.order_id),
+    docNo: r.doc_no == null ? null : Number(r.doc_no),
+    docYear: r.doc_year == null ? null : Number(r.doc_year),
+    issuedAt: r.issued_at instanceof Date ? r.issued_at.toISOString() : String(r.issued_at),
+    supplier: r.supplier,
+    buyer: r.buyer,
+    vatRate: Number(r.vat_rate),
+    lines: (r.lines ?? []) as IssuedLine[],
+    net: 0,
+    vat: 0,
+    gross: 0,
+  }));
+}
+
+/** Магазины, у которых есть заказ на дату (для выписки всех документов даты). */
+export async function storesWithOrders(deliveryDate: string): Promise<number[]> {
+  const { rows } = await pool.query<{ store_id: number }>(
+    'select distinct store_id from store_orders where delivery_date = $1::date order by store_id',
+    [deliveryDate]
+  );
+  return rows.map((r) => Number(r.store_id));
+}

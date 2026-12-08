@@ -123,7 +123,7 @@ ordersRouter.get(
   '/report',
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang } = parseReportQuery(req);
-    res.json(await orderReport(date, storeId, priceMode, vatRate, lang, true));
+    res.json(await orderReport(date, storeId, priceMode, vatRate, lang, true, req.user));
   })
 );
 
@@ -136,7 +136,7 @@ ordersRouter.get(
   '/report/pdf',
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang, sort, sortDir } = parseReportQuery(req);
-    const { documents } = await orderReport(date, storeId, priceMode, vatRate, lang);
+    const { documents } = await orderReport(date, storeId, priceMode, vatRate, lang, false, req.user);
     if (!documents.length) throw new ApiError(404, 'За эту дату нет документов');
     if (sort) {
       for (const doc of documents) doc.lines = sortLines(doc.lines, sort, sortDir);

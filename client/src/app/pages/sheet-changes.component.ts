@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ApiService } from '../core/api.service';
+import { PushService } from '../core/push.service';
+import { ToastService } from '../core/toast.service';
 import { NotificationsResponse, SheetChangesResponse, SheetChangeItem } from '../core/models';
 import { httpErr } from '../core/format';
 
@@ -53,6 +55,34 @@ const daysAgo = (n: number): string => iso(new Date(Date.now() - n * 86400000));
       </section>
     }
 
+    <section class="panel push-panel" aria-label="Браузерные уведомления">
+      <div class="notif-head">
+        <b>Браузерные уведомления</b>
+        @if (!push.supported) {
+          <span class="sub">этот браузер не поддерживает push</span>
+        } @else if (push.subscribed()) {
+          <span class="pill ok">включены</span>
+        } @else if (push.permission() === 'denied') {
+          <span class="pill amber">запрещены в браузере</span>
+        } @else {
+          <span class="sub">выключены</span>
+        }
+      </div>
+      <p class="sub" style="margin:4px 0 8px">
+        При изменениях таблицы приходит системное уведомление со звуком; в открытой вкладке звучит короткий сигнал.
+      </p>
+      <div class="push-actions">
+        @if (push.supported && !push.subscribed()) {
+          <button type="button" class="btn sm" (click)="enablePush()" [disabled]="push.busy()">
+            Включить уведомления
+          </button>
+        }
+        @if (push.subscribed()) {
+          <button type="button" class="btn sm" (click)="testPush()" [disabled]="testing()">Проверить звук</button>
+        }
+      </div>
+    </section>
+
     <div class="filters">
       <label class="fld">С <input type="date" [value]="from()" (change)="setFrom($event)" /></label>
       <label class="fld">по <input type="date" [value]="to()" (change)="setTo($event)" /></label>
@@ -103,6 +133,9 @@ const daysAgo = (n: number): string => iso(new Date(Date.now() - n * 86400000));
     .bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
     .sub { color: var(--muted); font-size: 12px; line-height: 1.4; }
     .notif { margin-bottom: 12px; padding: 12px 14px; }
+    .push-panel { margin-bottom: 12px; padding: 12px 14px; }
+    .push-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pill.ok { background: #e8f6ee; color: #067647; }
     .notif-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
     .note { border-top: 1px dashed var(--border); padding: 7px 0; }
     .note.unread { background: #fbfdff; }
@@ -130,6 +163,8 @@ const daysAgo = (n: number): string => iso(new Date(Date.now() - n * 86400000));
 })
 export class SheetChangesComponent {
   private readonly api = inject(ApiService);
+  readonly push = inject(PushService);
+  private readonly toast = inject(ToastService);
 
   readonly from = signal(daysAgo(30));
   readonly to = signal(today());
@@ -140,6 +175,7 @@ export class SheetChangesComponent {
   readonly loading = signal(true);
   readonly err = signal('');
   readonly marking = signal(false);
+  readonly testing = signal(false);
 
   constructor() {
     this.load();
@@ -177,6 +213,37 @@ export class SheetChangesComponent {
       },
       error: () => this.marking.set(false),
     });
+  }
+
+  async enablePush(): Promise<void> {
+    const result = await this.push.enable();
+    if (result === 'ok') {
+      this.toast.show('Уведомления включены: будет звук и всплывающее окно', 'ok', 4000);
+    } else if (result === 'denied') {
+      this.toast.show('Браузер запретил уведомления — разрешите их в настройках сайта', 'warn', 5000);
+    } else if (result === 'unsupported') {
+      this.toast.show('Этот браузер не поддерживает push-уведомления', 'warn', 4500);
+    } else {
+      this.toast.show('Не удалось включить уведомления', 'err', 4000);
+    }
+  }
+
+  testPush(): void {
+    this.testing.set(true);
+    this.push.test().then(
+      (sent) => {
+        this.testing.set(false);
+        this.toast.show(
+          sent ? 'Проверочное уведомление отправлено — должен быть звук' : 'Подписка не найдена: включите уведомления заново',
+          sent ? 'ok' : 'warn',
+          4500
+        );
+      },
+      () => {
+        this.testing.set(false);
+        this.toast.show('Не удалось отправить проверочное уведомление', 'err', 4000);
+      }
+    );
   }
 
   setFrom(e: Event): void {

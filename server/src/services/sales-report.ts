@@ -14,6 +14,7 @@
  * (как и у отчёта-отгрузки). Себестоимость конфиденциальна — раздел офисный.
  */
 import { pool } from '../db';
+import { LABOR_MONTHLY_HOURS, laborSettings } from './settings';
 import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report';
 
 export type SalesReportGroup = 'items' | 'stores' | 'catalogs' | 'months' | 'monthly';
@@ -121,6 +122,7 @@ interface RawRow {
   productName: string;
   packagingName: string;
   dimension: Dimension;
+  laborHours: number | null;
   priceBasis: PriceBasis;
   qtyBase: number;
   price: number;
@@ -301,6 +303,10 @@ export interface SalesMeasure {
   cost: number;
   /** У фасовки задана себестоимость (иначе прибыль по строке не считается). */
   costed: boolean;
+  /** Человеко-часы и стоимость труда по строке (по рецептуре и зарплате из настроек). */
+  laborHours: number;
+  laborCost: number;
+  laborKnown: boolean;
   /** Текущие цена и себестоимость единицы фасовки. */
   price: number;
   costPrice: number;
@@ -332,6 +338,7 @@ export async function salesMeasures(options: {
             pk.qty_base::float8 as "qtyBase",
             pk.price::float8 as price,
             pk.cost_price::float8 as cost,
+            tc.labor_hours::float8 as "laborHours",
             i.qty as qty
        from store_orders o
        join stores s on s.id = o.store_id
@@ -346,8 +353,16 @@ export async function salesMeasures(options: {
     [options.from, options.to, options.storeId, options.catalogId]
   );
 
+  const salary = await laborSettings();
+  const hourlyRate = salary.monthlySalary > 0 ? salary.monthlySalary / LABOR_MONTHLY_HOURS : 0;
+
   return rows.map((row) => {
     const { unit, qty } = reportQuantity(row.qty, row.qtyBase, row.priceBasis, row.dimension);
+    const weightKg = row.dimension === 'count' ? 0 : Math.round(row.qty * row.qtyBase) / 1000;
+    const laborOutput = row.dimension === 'count' ? row.qty * row.qtyBase : weightKg;
+    const laborHours = Number(row.laborHours ?? 0) > 0
+      ? Number(row.laborHours) * laborOutput
+      : 0;
     return {
       orderId: row.orderId,
       month: row.month,
@@ -365,10 +380,13 @@ export async function salesMeasures(options: {
       qty,
       packages: row.qty,
       // Вес — по количеству упаковок и весу упаковки; объём считаем как 1 л = 1 кг.
-      weightKg: row.dimension === 'count' ? 0 : Math.round(row.qty * row.qtyBase) / 1000,
+      weightKg,
       revenue: round2(qty * row.price),
       cost: round2(qty * row.cost),
       costed: row.cost > 0,
+      laborHours,
+      laborCost: Math.round(laborHours * hourlyRate * 100) / 100,
+      laborKnown: laborHours > 0,
       price: row.price,
       costPrice: row.cost,
     };

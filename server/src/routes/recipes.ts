@@ -20,6 +20,7 @@ recipesRouter.get(
       `select p.id, p.name, p.name_en as "nameEn", p.name_sr as "nameSr",
               u.code as "unitCode", p.unit_id as "unitId",
               p.portion_qty::float8 as "portionQty",
+              p.labor_hours::float8 as "laborHours",
               p.catalog_id as "catalogId", p.description, p.created_at as "createdAt"
          from products p
          left join units u on u.id = p.unit_id
@@ -150,6 +151,7 @@ recipesRouter.get(
         unitCode: String(r.unitCode ?? ''),
         unitId: r.unitId == null ? null : Number(r.unitId),
         portionQty: Number(r.portionQty ?? 0),
+        laborHours: r.laborHours == null ? null : Number(r.laborHours),
         catalogId: r.catalogId == null ? null : Number(r.catalogId),
         description: String(r.description ?? ''),
         createdAt: r.createdAt,
@@ -244,6 +246,17 @@ recipesRouter.put(
       const { rows } = await pool.query('select id from units where id = $1', [unitId]);
       if (!rows.length) throw new ApiError(400, 'Единица рецептуры не найдена');
     }
+    let laborHours: number | null;
+    if (body.laborHours === undefined) {
+      // Старый клиент не присылает поле — не стираем уже заполненные часы.
+      const { rows } = await pool.query('select labor_hours::float8 as hours from products where id = $1', [id]);
+      laborHours = rows[0]?.hours == null ? null : Number(rows[0].hours);
+    } else {
+      laborHours = body.laborHours == null || body.laborHours === '' ? null : toNum(body.laborHours);
+      if (laborHours != null && (!(laborHours >= 0) || laborHours > 1000)) {
+        throw new ApiError(400, 'Человеко-часы: число от 0 до 1000 или пусто');
+      }
+    }
 
     const rawNodes = Array.isArray(body.nodes) ? body.nodes : [];
     const nodes: SaveNode[] = [];
@@ -333,9 +346,9 @@ recipesRouter.put(
       const upd = await client.query(
         `update products
             set name = $2, name_en = $3, name_sr = $4, catalog_id = $5, description = $6,
-                portion_qty = $7, unit_id = $8
+                portion_qty = $7, unit_id = $8, labor_hours = $9
           where id = $1`,
-        [id, name, nameEn, nameSr, catalogId, description, portionQty, unitId]
+        [id, name, nameEn, nameSr, catalogId, description, portionQty, unitId, laborHours]
       );
       if (!upd.rowCount) throw new ApiError(404, 'Рецептура не найдена');
 

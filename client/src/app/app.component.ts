@@ -6,6 +6,9 @@ import { TranslatePipe, TranslateDirective } from '@ngx-translate/core';
 import { AuthService } from './core/auth.service';
 import { LangService, AppLang } from './core/lang.service';
 import { ApiService } from './core/api.service';
+import { PushService } from './core/push.service';
+import { ToastService } from './core/toast.service';
+import { NotificationsResponse } from './core/models';
 import { setCurrencySymbol } from './core/currency';
 import { ToastComponent } from './shared/toast.component';
 
@@ -56,6 +59,14 @@ import { ToastComponent } from './shared/toast.component';
                 🔔 <span>{{ 'nav.sheetChanges' | translate }}</span>
                 @if (unread() > 0) { <em class="unread-pill">{{ unread() }}</em> }
               </a>
+              @if (push.supported && !push.subscribed()) {
+                <button type="button" class="side-push" [disabled]="push.busy()" (click)="enablePush()"
+                        [title]="push.permission() === 'denied'
+                          ? 'Разрешите уведомления в настройках браузера для этого сайта'
+                          : 'Включить всплывающие уведомления со звуком'">
+                  {{ push.permission() === 'denied' ? '🔕 Уведомления запрещены' : '🔔 Включить уведомления' }}
+                </button>
+              }
             }
             <div class="side-user">{{ u.fullName || u.login }}{{ u.storeName ? ' · ' + u.storeName : (u.isAdmin ? ' · админ' : '') }}</div>
             <div class="side-actions">
@@ -85,6 +96,11 @@ import { ToastComponent } from './shared/toast.component';
   styles: [`
     .unread-pill { margin-left: auto; font-style: normal; font-size: 11px; font-weight: 700;
       background: var(--brand-yellow); color: #3b2f00; border-radius: 999px; padding: 1px 7px; }
+    .side-push { width: 100%; margin-top: 6px; padding: 6px 8px; font-size: 12px; text-align: left;
+      border: 1px dashed rgba(255,255,255,.35); border-radius: 7px; background: transparent;
+      color: inherit; cursor: pointer; opacity: .9; }
+    .side-push:hover:not(:disabled) { opacity: 1; background: rgba(255,255,255,.12); }
+    .side-push:disabled { cursor: wait; opacity: .6; }
     .lang-switcher { display: flex; gap: 4px; padding: 8px 0 0; }
     .lang-btn { padding: 2px 7px; font-size: 11px; border: 1px solid rgba(255,255,255,.3);
       border-radius: 4px; background: transparent; color: inherit; cursor: pointer; opacity: .7; }
@@ -95,6 +111,8 @@ import { ToastComponent } from './shared/toast.component';
 export class AppComponent {
   auth = inject(AuthService);
   langSvc = inject(LangService);
+  push = inject(PushService);
+  private toast = inject(ToastService);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
   private api = inject(ApiService);
@@ -102,6 +120,8 @@ export class AppComponent {
   readonly langs: AppLang[] = ['ru', 'en', 'sr'];
   /** Непрочитанные уведомления офиса (изменения таблицы и пр.). */
   readonly unread = signal(0);
+  private unreadReady = false;
+  private lastUnread = 0;
 
   constructor() {
     effect(() => {
@@ -115,6 +135,11 @@ export class AppComponent {
         error: () => undefined,
       });
     });
+    // Офисный сотрудник: восстанавливаем push-подписку, если разрешение уже выдано.
+    effect(() => {
+      const user = this.auth.user();
+      if (user && user.storeId == null) void this.push.refresh();
+    });
     this.router.events
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((e) => {
@@ -126,7 +151,10 @@ export class AppComponent {
     // опрос уведомлений: колокольчик в меню обновляется без перезагрузки
     interval(60000)
       .pipe(startWith(0), switchMap(() => this.api.notifications$()), takeUntilDestroyed(this.destroyRef))
-      .subscribe({ next: (r) => this.unread.set(r.unread), error: () => undefined });
+      .subscribe({
+        next: (r) => this.applyNotifications(r),
+        error: () => undefined,
+      });
   }
 
   menu = signal(false);
@@ -185,9 +213,29 @@ export class AppComponent {
   private refreshUnread(): void {
     if (!this.auth.user()) return;
     this.api.notifications$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (r) => this.unread.set(r.unread),
+      next: (r) => this.applyNotifications(r),
       error: () => undefined,
     });
+  }
+
+  private applyNotifications(r: NotificationsResponse): void {
+    const previous = this.lastUnread;
+    this.lastUnread = r.unread;
+    this.unread.set(r.unread);
+    if (!this.unreadReady) {
+      this.unreadReady = true;
+      this.push.markSeen(r.items[0]?.id);
+      return;
+    }
+    if (r.unread > previous) this.push.notifyFallback(r.items[0]);
+  }
+
+  async enablePush(): Promise<void> {
+    const result = await this.push.enable();
+    if (result === 'ok') this.toast.show('Уведомления включены: будет звук и всплывающее окно', 'ok', 4000);
+    else if (result === 'denied') this.toast.show('Браузер запретил уведомления — разрешите их в настройках сайта', 'warn', 5000);
+    else if (result === 'unsupported') this.toast.show('Этот браузер не поддерживает push-уведомления', 'warn', 4500);
+    else this.toast.show('Не удалось включить уведомления', 'err', 4000);
   }
 
   logout(): void {

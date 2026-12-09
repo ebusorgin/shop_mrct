@@ -21,6 +21,7 @@ import { reportsRouter } from './routes/reports';
 import { auditRouter } from './routes/audit';
 import { notificationsRouter } from './routes/notifications';
 import { sheetChangesRouter } from './routes/sheet-changes';
+import { pushRouter } from './routes/push';
 import { authRouter } from './routes/auth';
 import { storeRouter } from './routes/store';
 import { settingsRouter } from './routes/settings';
@@ -83,6 +84,8 @@ export function createApp(): express.Express {
   // уведомления офиса и история изменений Google-таблицы
   app.use('/api/notifications', requireOffice, notificationsRouter);
   app.use('/api/sheet-changes', requireOffice, sheetChangesRouter);
+  // браузерные push-уведомления офиса (Web Push)
+  app.use('/api/push', requireOffice, pushRouter);
   // настройки CRM (транспорт GPT и т.п.) — только администратор
   app.use('/api/settings', requireAdmin, settingsRouter);
   // подсказки ИИ (спросить — и подставить в поле): читают справочник, в базу не пишут

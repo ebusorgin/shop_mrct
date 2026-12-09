@@ -1428,6 +1428,8 @@ export interface Recipe {
   unitId: number | null;
   /** Выход партии в единице рецептуры */
   portionQty: number;
+  /** Человеко-часы на 1 кг/л (или 1 шт) выхода; null — не задано. */
+  laborHours: number | null;
   catalogId: number | null;
   description: string;
   createdAt: string;
@@ -1802,6 +1804,66 @@ export interface ChartsReport {
 }
 
 
+/** Средняя зарплата при 40-часовой неделе — база стоимости человеко-часа. */
+export interface LaborSettings {
+  monthlySalary: number;
+}
+
+export interface LaborMonth {
+  key: string;
+  label: string;
+  laborHours: number;
+  laborCost: number;
+  laborPerKg: number | null;
+  laborSharePct: number | null;
+  revenue: number;
+  fullRevenue: number;
+  fullCost: number;
+  marginAfterLaborPct: number | null;
+}
+
+export interface LaborProduct {
+  name: string;
+  catalog: string;
+  laborHours: number;
+  laborCost: number;
+  weightKg: number;
+  revenue: number;
+  laborPerKg: number | null;
+  laborSharePct: number | null;
+  marginAfterLaborPct: number | null;
+}
+
+/** Ответ /api/reports/labor — труд по рецептурам и средней зарплате. */
+export interface LaborReport {
+  salary: number;
+  hourlyRate: number;
+  monthlyHours: number;
+  totals: {
+    laborHours: number;
+    laborCost: number;
+    laborPerKg: number | null;
+    laborSharePct: number | null;
+    fullRevenue: number;
+    fullCost: number;
+    profitAfterLabor: number | null;
+    marginAfterLaborPct: number | null;
+    revenue: number;
+    weightKg: number;
+  };
+  months: LaborMonth[];
+  products: LaborProduct[];
+  catalogs: LaborProduct[];
+  coverage: {
+    positions: number;
+    withLabor: number;
+    revenue: number;
+    laborRevenue: number;
+    fullRevenue: number;
+    fullCost: number;
+  };
+}
+
 /** Уведомление офиса (изменения Google-таблицы и пр.). */
 export interface NotificationItem {
   id: number;
@@ -1816,6 +1878,12 @@ export interface NotificationItem {
 export interface NotificationsResponse {
   unread: number;
   items: NotificationItem[];
+}
+
+/** Подписка браузера на Web Push (как отдаёт PushSubscription.toJSON()). */
+export interface PushSubscriptionJson {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
 }
 
 /** Изменение ячейки Google-таблицы между синками. */

@@ -209,6 +209,45 @@ create table if not exists products (
 );
 alter table products add column if not exists unit_id int references units(id);
 alter table products add column if not exists portion_qty numeric not null default 0;
+-- Человеко-часы на единицу выхода: на 1 кг/л для массы и объёма, на 1 шт для штучных.
+-- null/0 — не задано, в статистике труда такая позиция не участвует.
+alter table products add column if not exists labor_hours numeric;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conrelid = 'products'::regclass and conname = 'products_labor_hours_check'
+  ) then
+    alter table products
+      add constraint products_labor_hours_check check (labor_hours is null or labor_hours >= 0);
+  end if;
+end $$;
+comment on column products.labor_hours is
+  'Человеко-часы на 1 кг/л (масса/объём) или 1 шт выхода рецептуры; NULL — не задано.';
+
+-- Разовая стартовая оценка трудозатрат: дальше рецептуры правятся вручную.
+do $$
+begin
+  if not exists (select 1 from app_migrations where name = '2026-12-09-recipe-labor-hours') then
+    update products p
+       set labor_hours = case c.name
+         when 'салаты' then 0.06
+         when 'соленья' then 0.04
+         when 'горячие блюда' then 0.10
+         when 'заморозка' then 0.03
+         when 'супы' then 0.07
+         when 'выпечка' then 0.08
+         when 'десерты' then 0.12
+         when 'заготовки' then 0.05
+         else 0.06
+       end
+      from product_catalogs c
+     where c.id = p.catalog_id
+       and p.labor_hours is null;
+    update products set labor_hours = 0.06 where labor_hours is null;
+    insert into app_migrations (name) values ('2026-12-09-recipe-labor-hours');
+  end if;
+end $$;
 create index if not exists products_catalog_idx on products (catalog_id);
 create index if not exists products_name_trgm on products using gin (name gin_trgm_ops);
 
@@ -1238,6 +1277,20 @@ create table if not exists notifications (
 create index if not exists notifications_unread_idx on notifications (created_at desc) where read_at is null;
 comment on table notifications is
   'Внутренние уведомления (изменения таблицы и пр.): заголовок, текст, ссылка, прочитано кем/когда.';
+
+-- Подписки браузеров на Web Push: офисные сотрудники получают уведомления о правках таблицы
+-- даже при закрытой CRM. VAPID-ключи хранятся в app_settings (ключ push).
+create table if not exists push_subscriptions (
+  id           bigserial primary key,
+  user_id      int not null references users(id) on delete cascade,
+  endpoint     text not null unique,
+  p256dh       text not null,
+  auth         text not null,
+  user_agent   text,
+  created_at   timestamptz not null default now(),
+  last_seen_at timestamptz not null default now()
+);
+create index if not exists push_subscriptions_user_idx on push_subscriptions (user_id);
 
 comment on table store_delivery_writeoffs is
   'Факты ручного списания сырья по доставке: дата, магазин (null — все магазины даты), стоимость, число позиций, автор и заметка. Повтор на ту же дату и магазин запрещён.';

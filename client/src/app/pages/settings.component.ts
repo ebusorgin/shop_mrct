@@ -54,7 +54,7 @@ function isoDateLabel(value: string): string {
 }
 
 /** Разделы верхнего меню настроек. */
-type SettingsTab = 'delivery' | 'currency' | 'production' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
+type SettingsTab = 'delivery' | 'currency' | 'production' | 'labor' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
 
 type ProductionFieldKey = Exclude<keyof ProductionSettings, 'accounts' | 'note'>;
 
@@ -709,6 +709,33 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
     </div>
 
     <!-- GPT -->
+    <!-- Труд и зарплата -->
+    <div id="settings-panel-labor" class="panel settings-section" role="tabpanel"
+         aria-labelledby="settings-tab-labor" [hidden]="settingsTab() !== 'labor'">
+      <h3>Труд и зарплата</h3>
+      <p class="muted" style="font-size:12px; margin:0 0 14px; max-width:760px; line-height:1.55">
+        Средняя зарплата сотрудника при 40-часовой рабочей неделе. Из неё считается стоимость
+        человеко-часа: зарплата ÷ {{ trim(laborMonthlyHours) }} ч. Труд в графиках берётся из поля
+        «Чел.-ч / ед.» в рецептурах: если оно не заполнено, позиция в статистику труда не входит.
+      </p>
+      <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:flex-end">
+        <label class="f">Средняя зарплата в месяц, {{ currencyDraft().trim() || 'дин.' }}
+          <input type="number" min="0" step="0.01" [ngModel]="laborSalary() ?? ''"
+                 (ngModelChange)="setLaborSalary($event)" [disabled]="laborSaving()" />
+        </label>
+        <div style="display:flex; flex-direction:column; gap:2px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg)">
+          <span style="font-size:10.5px; font-weight:700; letter-spacing:.3px; text-transform:uppercase; color:var(--muted)">Стоимость часа</span>
+          <b style="font-size:17px">{{ laborHourly() == null ? '—' : trim(laborHourly()!) + ' ' + (currencyDraft().trim() || 'дин.') }}</b>
+          <small style="color:var(--muted); font-size:11px">{{ trim(laborMonthlyHours) }} ч в месяц</small>
+        </div>
+        <button type="button" class="btn primary" (click)="saveLabor()" [disabled]="laborSaving() || laborSalary() == null">
+          {{ laborSaving() ? 'Сохраняю…' : 'Сохранить' }}
+        </button>
+      </div>
+      @if (laborErr()) { <div class="err" style="margin-top:10px" role="alert">{{ laborErr() }}</div> }
+      @else if (laborMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ laborMsg() }}</div> }
+    </div>
+
     <div id="settings-panel-gpt" class="panel settings-section" role="tabpanel"
          aria-labelledby="settings-tab-gpt" [hidden]="settingsTab() !== 'gpt'">
       <h3>🤖 GPT и подключение к OpenAI</h3>
@@ -1201,6 +1228,7 @@ export class SettingsComponent implements OnInit {
     { id: 'delivery', label: 'Доставки', icon: '📅', buttonId: 'settings-tab-delivery', panelId: 'settings-panel-delivery' },
     { id: 'currency', label: 'Валюта', icon: '💱', buttonId: 'settings-tab-currency', panelId: 'settings-panel-currency' },
     { id: 'production', label: 'Реквизиты производства', icon: '🏭', buttonId: 'settings-tab-production', panelId: 'settings-panel-production' },
+    { id: 'labor', label: 'Труд и зарплата', buttonId: 'settings-tab-labor', panelId: 'settings-panel-labor' },
     { id: 'gpt', label: 'GPT и прокси', icon: '🤖', buttonId: 'settings-tab-gpt', panelId: 'settings-panel-gpt' },
     { id: 'qoder', label: 'Чат с Qoder', icon: '💬', buttonId: 'settings-tab-qoder', panelId: 'settings-panel-qoder' },
     { id: 'categories', label: 'Категории склада', icon: '📦', buttonId: 'settings-tab-categories', panelId: 'settings-panel-categories' },
@@ -1218,6 +1246,7 @@ export class SettingsComponent implements OnInit {
     if (tab === 'excel') this.loadSheet();
     if (tab === 'labels') this.loadLabels();
     if (tab === 'production') this.loadProduction();
+    if (tab === 'labor') this.loadLaborPolicy();
   }
 
   // ---- наклейки на товары ----
@@ -1694,6 +1723,17 @@ export class SettingsComponent implements OnInit {
   cutoffMsg = signal('');
 
   // ---- фиксация документов: время выписки Otpremnica ----
+  // ---- труд и зарплата ----
+  laborSalary = signal<number | null>(null);
+  laborSaving = signal(false);
+  laborErr = signal('');
+  laborMsg = signal('');
+  readonly laborMonthlyHours = (40 * 52) / 12;
+  readonly laborHourly = computed(() => {
+    const salary = this.laborSalary();
+    return salary != null && salary > 0 ? salary / this.laborMonthlyHours : null;
+  });
+
   docIssueTime = signal('23:59');
   docIssueSaving = signal(false);
   docIssueErr = signal('');
@@ -1894,6 +1934,7 @@ export class SettingsComponent implements OnInit {
     this.loadCalendar();
     this.loadRule();
     this.loadCutoff();
+    this.loadLaborPolicy();
     this.loadDocPolicy();
     this.loadSheetPolicy();
     this.load();
@@ -2007,6 +2048,45 @@ export class SettingsComponent implements OnInit {
         this.cutoffMsg.set(`Сохранено: заказ закрывается за ${cutoffHours} ч до конца дня доставки.`);
       },
       error: (e: unknown) => this.cutoffErr.set(`Не удалось сохранить срок: ${httpErr(e)}`),
+    });
+  }
+
+  loadLaborPolicy(): void {
+    this.api.laborSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => this.laborSalary.set(s.monthlySalary > 0 ? s.monthlySalary : null),
+      error: (e: unknown) => this.laborErr.set(`Не удалось загрузить зарплату: ${httpErr(e)}`),
+    });
+  }
+
+  setLaborSalary(value: unknown): void {
+    if (value === '' || value == null) {
+      this.laborSalary.set(null);
+      return;
+    }
+    const n = Number(value);
+    this.laborSalary.set(Number.isFinite(n) && n >= 0 ? n : null);
+  }
+
+  saveLabor(): void {
+    const salary = this.laborSalary();
+    if (salary == null || !(salary >= 0)) {
+      this.laborErr.set('Укажите среднюю зарплату числом');
+      this.laborMsg.set('');
+      return;
+    }
+    this.laborSaving.set(true);
+    this.laborErr.set('');
+    this.laborMsg.set('');
+    this.api.saveLaborSettings$({ monthlySalary: salary }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => {
+        this.laborSaving.set(false);
+        this.laborSalary.set(s.monthlySalary);
+        this.laborMsg.set('Сохранено: графики труда пересчитаются с новой зарплатой');
+      },
+      error: (e: unknown) => {
+        this.laborSaving.set(false);
+        this.laborErr.set(`Не удалось сохранить: ${httpErr(e)}`);
+      },
     });
   }
 

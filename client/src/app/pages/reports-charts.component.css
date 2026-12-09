@@ -37,6 +37,11 @@
   white-space: nowrap;
 }
 
+.chip.cmp-chip {
+  white-space: normal;
+  line-height: 1.35;
+}
+
 .q {
   width: 18px;
   height: 18px;
@@ -153,47 +158,316 @@
   white-space: nowrap;
 }
 
-/* ---- секции и карточки ---- */
+/* ---- выводы ---- */
 
-section {
+.insights {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.insights h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.ins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ins {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ins:hover {
+  border-color: var(--brand-blue);
+}
+
+.ins .dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--brand-blue);
+}
+
+.ins.warn .dot {
+  background: var(--red);
+}
+
+.ins.good .dot {
+  background: var(--green);
+}
+
+.ins .go {
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.ops-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 0 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.ops-line b {
+  color: var(--text);
+}
+
+/* ---- вкладки и пояснения ---- */
+
+.tab-intro {
+  margin: 2px 0 0;
+  max-width: 980px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.facts {
+  gap: 8px;
+}
+
+.facts h3 {
+  margin: 0;
+}
+
+.facts-note {
+  margin: -2px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.facts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fact {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 6px;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-section h3 {
-  margin: 0;
-  font-size: 14px;
-  letter-spacing: .2px;
+.fact.static {
+  cursor: default;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 12px;
-  align-items: start;
+.fact:hover:not(.static) {
+  border-color: var(--brand-blue);
 }
 
-.grid app-chart-card.wide {
-  grid-column: 1 / -1;
-}
-
-.under {
-  display: block;
-  margin-top: 10px;
-}
-
-.more {
-  margin: 6px 0 0;
-  font-size: 11px;
+.fact .fl {
   color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  text-transform: uppercase;
+}
+
+.fact b {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fact .fs {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.bridge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.bridge-head b {
+  color: var(--text);
+}
+
+.bridge-delta {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.bridge-delta.up {
+  color: var(--green);
+}
+
+.bridge-delta.down {
+  color: var(--red);
+}
+
+.bridge {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.bridge th {
+  width: 120px;
+  padding: 6px 8px 6px 0;
+  text-align: left;
+  font-weight: 600;
+}
+
+.bridge td.num {
+  width: 170px;
+  padding: 6px 10px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bridge .bcell {
+  width: 60%;
+  padding: 6px 0;
+}
+
+.bridge .bcell span {
+  display: block;
+  min-width: 2px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--brand-blue);
+}
+
+.bridge .bcell span.neg {
+  background: var(--red);
+}
+
+.bridge-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.gap {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gap th,
+.gap td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.gap th {
+  background: #f5f8fc;
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+}
+
+.gap .num {
+  text-align: right;
+}
+
+.gap-cell {
+  font-weight: 700;
+}
+
+.gap-cell.pos {
+  color: var(--green);
+}
+
+.gap-cell.neg {
+  color: var(--red);
+}
+
+.method {
+  gap: 10px;
+}
+
+.method-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.method-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.method-card b {
+  font-size: 12.5px;
+}
+
+.method-card p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.method-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 /* ---- таблица сравнения периодов ---- */
 
+.cmp-wrap {
+  overflow-x: auto;
+}
+
 .cmp {
   width: 100%;
+  min-width: 660px;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -212,6 +486,13 @@ section h3 {
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
+}
+
+.cmp th small {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .cmp .num,
@@ -307,10 +588,27 @@ section h3 {
   line-height: 1.45;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .grid {
     grid-template-columns: 1fr;
   }
+
+  .grid app-chart-card:not(.wide) {
+    min-height: 0;
+  }
+
+  .ins-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .facts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .method-grid {
+    grid-template-columns: 1fr;
+  }
+
 
   .kpis {
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
@@ -318,5 +616,11 @@ section h3 {
 
   .kpi b {
     font-size: 15px;
+  }
+}
+
+@media (max-width: 640px) {
+  .facts-grid {
+    grid-template-columns: 1fr;
   }
 }

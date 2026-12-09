@@ -285,6 +285,52 @@ export async function saveProductionSettings(
 
 // ============ ФИКСАЦИЯ ДОКУМЕНТОВ ============
 
+// ---------- труд ----------
+
+export const LABOR_KEY = 'labor';
+
+/** Средняя зарплата сотрудника за месяц при 40-часовой рабочей неделе. */
+export interface LaborSettings {
+  monthlySalary: number;
+}
+
+/** Норма часов в месяц: 40 ч × 52 недели ÷ 12 месяцев. */
+export const LABOR_MONTHLY_HOURS = (40 * 52) / 12;
+
+export const LABOR_DEFAULTS: LaborSettings = { monthlySalary: 0 };
+
+export function normalizeLabor(raw: unknown): LaborSettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const value = o.monthlySalary === undefined ? LABOR_DEFAULTS.monthlySalary : Number(o.monthlySalary);
+  if (!Number.isFinite(value) || value < 0 || value > 100_000_000) {
+    throw new ApiError(400, '«Средняя зарплата»: число от 0 до 100 000 000');
+  }
+  return { monthlySalary: Math.round(value * 100) / 100 };
+}
+
+export async function laborSettings(): Promise<LaborSettings> {
+  const { rows } = await pool.query('select value from app_settings where key = $1', [LABOR_KEY]);
+  if (!rows.length) return { ...LABOR_DEFAULTS };
+  try {
+    return normalizeLabor(rows[0].value);
+  } catch {
+    return { ...LABOR_DEFAULTS };
+  }
+}
+
+export async function saveLaborSettings(next: LaborSettings, actor: Actor): Promise<LaborSettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update
+        set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [LABOR_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}
+
+// ---------- фиксация документов ----------
+
 export const DOCUMENTS_KEY = 'documents';
 
 /** Когда выписывать Otpremnica: в 23:59 дня доставки по умолчанию. */

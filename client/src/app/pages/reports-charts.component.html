@@ -1,11 +1,9 @@
 <div class="wrap">
   <div class="bar">
     <div class="lead">
-      <b>{{ period() }}</b>
       <span class="chip">шаг оси — {{ gran() || '—' }}</span>
-      @if (data(); as d) {
-        <span class="chip">сравнение: {{ prevPeriod() }}</span>
-        <span class="chip">год назад: {{ yearPeriod() }}</span>
+      @if (data()) {
+        <span class="chip cmp-chip">{{ compareLabel() }}</span>
       }
       <button
         class="q"
@@ -30,43 +28,148 @@
   }
 
   @if (data(); as d) {
-    <div class="kpis">
-      @for (k of kpis(); track k.label) {
-        <div class="kpi">
-          <span class="lab">
-            {{ k.label }}
-            <button class="q" type="button" [appHint]="k.hint" [hintTitle]="k.label">?</button>
-          </span>
-          <b>{{ k.value }}</b>
-          @if (k.delta) {
-            <span class="delta" [class.up]="k.tone === 'up'" [class.down]="k.tone === 'down'">{{ k.delta }}</span>
-          }
-          @if (k.sub) {
-            <span class="ksb">{{ k.sub }}</span>
+    <app-tab-strip id="charts-tabs" [tabs]="chartTabs" [active]="chartTab()" (pick)="goTab($event)"
+                   ariaLabel="Разделы графиков" />
+
+    @if (chartTab() === 'overview') {
+      <p class="tab-intro">
+        Сводка за период: что изменилось в деньгах, где сосредоточены риски и какие коэффициенты стоит
+        проверить в первую очередь. Карточки кликабельны и ведут в разделы с расшифровкой.
+      </p>
+
+      <section class="insights" aria-label="Что важно">
+        <h3>Что важно</h3>
+        <div class="ins-grid">
+          @for (i of insights(); track i.text) {
+            <button type="button" class="ins" [class.warn]="i.tone === 'warn'" [class.good]="i.tone === 'good'"
+                    (click)="goTab(i.target)">
+              <span class="dot"></span>
+              <span>{{ i.text }}</span>
+              <span class="go">›</span>
+            </button>
           }
         </div>
-      }
-    </div>
+      </section>
 
-    @if (uncostedShare() != null) {
-      <p class="strip">
-        У {{ grouped(uncostedShare()!, 1) }} % выручки периода нет себестоимости — графики прибыли и маржи
-        считаются только по позициям с заданной себестоимостью, а не по всей выручке.
-        <a routerLink="/reports/items">Проверить позиции без себестоимости</a>
-      </p>
+      <div class="kpis">
+        @for (k of kpis().slice(0, 6); track k.label) {
+          <div class="kpi">
+            <span class="lab">
+              {{ k.label }}
+              <button class="q" type="button" [appHint]="k.hint" [hintTitle]="k.label">?</button>
+            </span>
+            <b>{{ k.value }}</b>
+            @if (k.delta) {
+              <span class="delta" [class.up]="k.tone === 'up'" [class.down]="k.tone === 'down'">{{ k.delta }}</span>
+            }
+            @if (k.sub) {
+              <span class="ksb">{{ k.sub }}</span>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="ops-line">
+        <span><b>{{ grouped(d.totals.weightKg, 1) }} кг</b> отгружено</span>
+        <span><b>{{ grouped(d.totals.packages, 0) }}</b> упаковок</span>
+        <span><b>{{ grouped(d.totals.orders, 0) }}</b> заказов</span>
+        <span><b>{{ grouped(d.totals.positions, 0) }}</b> позиций</span>
+        <span>средний чек <b>{{ money(d.totals.avgCheck) }}</b></span>
+      </div>
+
+      @if (uncostedShare() != null) {
+        <p class="strip">
+          У {{ grouped(uncostedShare()!, 1) }} % выручки периода нет себестоимости — графики прибыли и маржи
+          считаются только по позициям с заданной себестоимостью, а не по всей выручке.
+          <a routerLink="/reports/items">Проверить позиции без себестоимости</a>
+        </p>
+      }
+
+      <section class="facts">
+        <h3>Ключевые коэффициенты</h3>
+        <p class="facts-note">Нажмите на карточку, чтобы открыть раздел с расшифровкой и графиками.</p>
+        <div class="facts-grid">
+          @for (f of healthFacts(); track f.label) {
+            <button type="button" class="fact" [title]="f.hint" (click)="goTab(f.target || 'overview')">
+              <span class="fl">{{ f.label }}</span>
+              <b>{{ f.value }}</b>
+              @if (f.sub) { <span class="fs">{{ f.sub }}</span> }
+            </button>
+          }
+        </div>
+      </section>
     }
 
-    <section>
-      <h3>Финансы</h3>
+    @if (chartTab() === 'money') {
+      <p class="tab-intro">
+        Деньги периода: динамика выручки и прибыли, сравнение с прошлым периодом и мост роста.
+        Мост показывает, сколько изменения дала цена, сколько — объём, а сколько — структура продаж.
+        Труд и маржа после труда — во вкладке «Труд».
+      </p>
+
+      @if (labor(); as l) {
+        <div class="ops-line">
+          <span>С учётом труда: маржа <b>{{ pct(l.totals.marginAfterLaborPct) }}</b></span>
+          <span>прибыль <b>{{ l.totals.profitAfterLabor == null ? '—' : money(l.totals.profitAfterLabor) }}</b></span>
+          <span>доля труда <b>{{ pct(l.totals.laborSharePct) }}</b></span>
+          <a href="#" (click)="goTab('labor'); $event.preventDefault()">подробнее</a>
+        </div>
+      }
+
+    <section id="money">
+      <h3>Деньги</h3>
       <div class="grid">
         <app-chart-card
           class="wide"
+          title="Мост выручки: цена, объём и микс"
+          sub="Почему выручка изменилась к прошлому периоду"
+          file="most-vyruchki"
+          [ready]="!!revenueBridge()"
+          empty="Нет прошлого периода или отгруженных килограммов — мост не построить."
+          hint="Ценовой эффект = (цена за кг сейчас − цена за кг раньше) × текущие кг; объёмный = (кг сейчас − кг раньше) × старая цена; остаток — структура каталогов и штучные позиции без веса. Сумма трёх эффектов равна изменению выручки."
+        >
+          @if (revenueBridge(); as b) {
+            <div class="bridge-head">
+              <span>Было <b>{{ money(d.previousTotals.revenue) }}</b></span>
+              <span class="arr">→</span>
+              <span>Стало <b>{{ money(d.totals.revenue) }}</b></span>
+              <span class="bridge-delta" [class.up]="b.delta >= 0" [class.down]="b.delta < 0">
+                {{ b.delta >= 0 ? '+' : '' }}{{ money(b.delta) }}
+              </span>
+            </div>
+            <table class="bridge">
+              <tbody>
+                <tr>
+                  <th>Цена</th>
+                  <td class="num">{{ b.price >= 0 ? '+' : '' }}{{ money(b.price) }}</td>
+                  <td class="bcell"><span [style.width.%]="bridgeWidth(b.price)" [class.neg]="b.price < 0"></span></td>
+                </tr>
+                <tr>
+                  <th>Объём</th>
+                  <td class="num">{{ b.volume >= 0 ? '+' : '' }}{{ money(b.volume) }}</td>
+                  <td class="bcell"><span [style.width.%]="bridgeWidth(b.volume)" [class.neg]="b.volume < 0"></span></td>
+                </tr>
+                <tr>
+                  <th>Структура</th>
+                  <td class="num">{{ b.mix >= 0 ? '+' : '' }}{{ money(b.mix) }}</td>
+                  <td class="bcell"><span [style.width.%]="bridgeWidth(b.mix)" [class.neg]="b.mix < 0"></span></td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="bridge-note">
+              Сумма эффектов равна изменению выручки. «Структура» — сдвиг доли каталогов и штучные позиции без веса.
+            </p>
+          }
+        </app-chart-card>
+        <app-chart-card
+          class="wide"
           title="Выручка, себестоимость и валовая прибыль"
-          [sub]="d.currency + ' за точку оси (' + gran() + '). Пунктир — выручка предыдущего периода и год назад.'"
+          [sub]="d.currency + ' за точку оси (' + gran() + '). Пунктир — прошлые периоды.'"
           file="dinamika-deneg"
           [frame]="moneyChart()"
           hint="Столбцы: выручка = Σ (упаковки × цена фасовки) заказов с датой доставки в бакете; себестоимость = Σ (упаковки × себестоимость фасовки) по позициям с себестоимостью; валовая прибыль = выручка учтённых позиций − себестоимость. Линии — те же суммы за предыдущий период той же длины и за аналогичный период прошлого года, выровненные по номеру бакета."
-          note="Цены и себестоимость берутся текущие из фасовок: изменение цены пересчитывает и прошлые периоды."
+          [note]="moneyCardNote()"
+          [noteWarn]="!!moneyNote()"
         >
           @if (moneyChart(); as f) {
             <app-svg-chart [frame]="f" />
@@ -74,37 +177,46 @@
         </app-chart-card>
 
         <app-chart-card
+          class="wide"
           title="Сравнение периодов"
-          sub="Выручка бакета: текущий период, предыдущий и год назад"
+          [sub]="sameCompare()
+            ? 'Выручка бакета: текущий период и год назад'
+            : 'Выручка бакета: текущий период, предыдущий и год назад'"
           file="sravnenie-periodov"
           [ready]="compareRows().length > 0"
           empty="Нет продаж за период — сравнивать не с чем."
           hint="Столбцы — выручка одного и того же бакета оси (того же числа дней) в трёх окнах: текущем, предыдущем такой же длины и за аналогичный период прошлого года. Прочерк — в этом окне бакета не было (например, магазин открылся позже), ноль — бакет был, но продаж в нём нет."
         >
-          <table class="cmp">
-            <thead>
-              <tr>
-                <th>{{ gran() }}</th>
-                <th class="num">период</th>
-                <th class="num">{{ prevPeriod() }}</th>
-                <th class="num">{{ yearPeriod() }}</th>
-                <th class="num">прибыль</th>
-                <th class="num">маржа</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (r of compareRows(); track r.label) {
+          <div class="cmp-wrap">
+            <table class="cmp">
+              <thead>
                 <tr>
-                  <td>{{ r.label }}</td>
-                  <td class="num">{{ money(r.revenue) }}</td>
-                  <td class="num">{{ r.prev == null ? '—' : money(r.prev) }}</td>
-                  <td class="num">{{ r.year == null ? '—' : money(r.year) }}</td>
-                  <td class="num">{{ r.profit == null ? '—' : money(r.profit) }}</td>
-                  <td class="num">{{ r.margin == null ? '—' : pct(r.margin) }}</td>
+                  <th>{{ gran() }}</th>
+                  <th class="num">период</th>
+                  <th class="num">{{ sameCompare() ? 'год назад' : 'предыдущий' }}<br /><small>{{ prevPeriod() }}</small></th>
+                  @if (!sameCompare()) {
+                    <th class="num">год назад<br /><small>{{ yearPeriod() }}</small></th>
+                  }
+                  <th class="num">прибыль</th>
+                  <th class="num">маржа</th>
                 </tr>
-              }
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                @for (r of compareRows(); track r.label) {
+                  <tr>
+                    <td>{{ r.label }}</td>
+                    <td class="num">{{ money(r.revenue) }}</td>
+                    <td class="num">{{ !prevAvailable() || r.prev == null || r.prev <= 0 ? '—' : money(r.prev) }}</td>
+                    @if (!sameCompare()) {
+                      <td class="num">{{ !yearAvailable() || r.year == null || r.year <= 0 ? '—' : money(r.year) }}</td>
+                    }
+                    <td class="num">{{ r.profit == null ? '—' : money(r.profit) }}</td>
+                    <td class="num">{{ r.margin == null ? '—' : pct(r.margin) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
         </app-chart-card>
 
         <app-chart-card
@@ -158,10 +270,181 @@
             <app-svg-chart [frame]="f" />
           }
         </app-chart-card>
+
       </div>
     </section>
+    }
 
-    <section>
+    @if (chartTab() === 'labor') {
+      <p class="tab-intro">
+        Труд: человеко-часы из рецептур × стоимость часа из средней зарплаты. Часы задаются в рецептуре
+        на 1 кг/л или 1 шт выхода; позиции без заполненного поля в расчёт не входят. Это оценка по
+        средней зарплате, а не табель рабочего времени.
+      </p>
+
+      @if (laborErr()) { <p class="warn">{{ laborErr() }}</p> }
+      @if (laborLoading() && !labor()) { <p class="load">Считаем труд по рецептурам и зарплате…</p> }
+
+      @if (labor(); as l) {
+        @if (l.salary <= 0) {
+          <p class="strip">
+            Средняя зарплата не задана — стоимость труда и маржа после труда будут нулевыми.
+            <a routerLink="/settings">Задать в Настройках → Труд</a>.
+          </p>
+        }
+
+        <section class="facts">
+          <h3>Труд в цифрах</h3>
+          <div class="facts-grid">
+            @for (f of laborFacts(); track f.label) {
+              <div class="fact static" [title]="f.hint">
+                <span class="fl">{{ f.label }}</span>
+                <b>{{ f.value }}</b>
+                @if (f.sub) { <span class="fs">{{ f.sub }}</span> }
+              </div>
+            }
+          </div>
+        </section>
+
+        <section>
+          <h3>Труд по месяцам</h3>
+          <div class="grid">
+            <app-chart-card
+              class="wide"
+              title="Стоимость труда и человеко-часы"
+              sub="Столбцы — стоимость труда, линия — часы (правая шкала)"
+              file="trud-po-mesyacam"
+              [frame]="laborChart()"
+              empty="Нет отгрузок с заполненными человеко-часами."
+              hint="Стоимость труда = Σ (человеко-часы на кг/л/шт × вес или количество × стоимость часа). Стоимость часа = средняя зарплата ÷ норму часов 40-часовой недели."
+            >
+              @if (laborChart(); as f) {
+                <app-svg-chart [frame]="f" emptyText="Нет данных по труду" />
+              }
+            </app-chart-card>
+          </div>
+        </section>
+
+        <section>
+          <h3>Доля труда и маржа</h3>
+          <div class="grid">
+            <app-chart-card
+              class="wide"
+              title="Доля труда и маржа после труда"
+              sub="Проценты по месяцам; считаются только позиции, где известны и себестоимость, и часы"
+              file="trud-dolya-marzha"
+              [frame]="laborMarginChart()"
+              empty="Нет позиций одновременно с себестоимостью и человеко-часами."
+              hint="Доля труда = труд ÷ (сырьё + труд). Маржа после труда = (выручка − сырьё − труд) ÷ выручка. Позиции без одной из частей не входят."
+            >
+              @if (laborMarginChart(); as f) {
+                <app-svg-chart [frame]="f" emptyText="Нет полных данных" />
+              }
+            </app-chart-card>
+          </div>
+        </section>
+
+        <section>
+          <h3>Где больше труда</h3>
+          <div class="grid">
+            <app-chart-card
+              class="wide"
+              title="Позиции по стоимости труда"
+              sub="Топ по стоимости труда за период"
+              file="trud-pozicii"
+              [ready]="l.products.length > 0"
+              empty="Нет позиций с заполненными человеко-часами."
+              hint="Часы — сумма по отгруженным фасовкам. «На кг» — стоимость труда на килограмм; «доля» — труд в полной себестоимости; маржа — после вычета сырья и труда."
+            >
+              <div class="cmp-wrap">
+                <table class="gap">
+                  <thead>
+                    <tr>
+                      <th>Позиция</th>
+                      <th class="num">часы</th>
+                      <th class="num">труд</th>
+                      <th class="num">на кг</th>
+                      <th class="num">доля труда</th>
+                      <th class="num">маржа после труда</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (r of l.products; track r.name) {
+                      <tr>
+                        <td>{{ r.name }}</td>
+                        <td class="num">{{ grouped(r.laborHours, 1) }}</td>
+                        <td class="num">{{ money(r.laborCost) }}</td>
+                        <td class="num">{{ r.laborPerKg == null ? '—' : money(r.laborPerKg) }}</td>
+                        <td class="num">{{ pct(r.laborSharePct) }}</td>
+                        <td class="num">{{ pct(r.marginAfterLaborPct) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </app-chart-card>
+
+            <app-chart-card
+              class="wide"
+              title="Труд по каталогам"
+              sub="Стоимость труда и доля в полной себестоимости"
+              file="trud-katalogi"
+              [ready]="l.catalogs.length > 0"
+              empty="Нет каталогов с заполненными человеко-часами."
+              hint="Каталоги сгруппированы по названию; часы и стоимость труда суммируются по отгруженным позициям."
+            >
+              <div class="cmp-wrap">
+                <table class="gap">
+                  <thead>
+                    <tr>
+                      <th>Каталог</th>
+                      <th class="num">часы</th>
+                      <th class="num">труд</th>
+                      <th class="num">на кг</th>
+                      <th class="num">доля труда</th>
+                      <th class="num">маржа после труда</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (r of l.catalogs; track r.name) {
+                      <tr>
+                        <td>{{ r.name }}</td>
+                        <td class="num">{{ grouped(r.laborHours, 1) }}</td>
+                        <td class="num">{{ money(r.laborCost) }}</td>
+                        <td class="num">{{ r.laborPerKg == null ? '—' : money(r.laborPerKg) }}</td>
+                        <td class="num">{{ pct(r.laborSharePct) }}</td>
+                        <td class="num">{{ pct(r.marginAfterLaborPct) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </app-chart-card>
+          </div>
+        </section>
+      }
+    }
+
+    @if (chartTab() === 'assortment') {
+      <p class="tab-intro">
+        Ассортимент: каталоги, ABC/XYZ, длинный хвост и прибыльность позиций. Здесь видно, что даёт
+        основную выручку, что нестабильно и от чего можно отказаться.
+      </p>
+
+      <section class="facts">
+        <h3>Ассортимент в цифрах</h3>
+        <div class="facts-grid">
+          @for (f of assortmentFacts(); track f.label) {
+            <div class="fact static" [title]="f.hint">
+              <span class="fl">{{ f.label }}</span>
+              <b>{{ f.value }}</b>
+              @if (f.sub) { <span class="fs">{{ f.sub }}</span> }
+            </div>
+          }
+        </div>
+      </section>
+
+    <section id="structure">
       <h3>Структура продаж</h3>
       <div class="grid">
         <app-chart-card
@@ -170,11 +453,12 @@
           file="struktura-katalogov"
           [ready]="!!catalogDonut()?.slices?.length"
           empty="За период не продано ни одной позиции — структуру каталогов построить нельзя."
+          [note]="catalogNote()"
           hint="Доля = выручка каталога ÷ общая выручка периода × 100. Маржа = валовая прибыль ÷ выручка каталога × 100; каталог без себестоимости показан прочерком."
         >
           @if (catalogDonut(); as g) {
             <app-donut-chart [slices]="g.slices" centerLabel="выручка" [centerValue]="money(g.total)" />
-            <app-rank-list class="under" [rows]="catalogRows()" />
+            <app-rank-list class="under" [rows]="catalogRows().slice(0, 6)" />
           }
         </app-chart-card>
 
@@ -189,21 +473,54 @@
             <app-svg-chart [frame]="f" />
           }
         </app-chart-card>
-
-        <app-chart-card
-          title="Магазины"
-          sub="Выручка магазина за период"
-          file="magaziny"
-          [ready]="d.stores.length > 0"
-          empty="За период нет ни одного сохранённого заказа — сравнить магазины нельзя."
-          hint="Выручка = Σ (упаковки × цена фасовки) заказов магазина с датой доставки в периоде. Наценка = валовая прибыль ÷ себестоимость × 100 по позициям с себестоимостью."
-        >
-          <app-rank-list [rows]="storeRows()" empty="Нет заказов за период" />
-        </app-chart-card>
       </div>
     </section>
 
     <section>
+      <h3>Прибыль против выручки по каталогам</h3>
+      <div class="grid">
+        <app-chart-card
+          class="wide"
+          title="Доля прибыли минус доля выручки"
+          sub="П.п.; положительное значение — каталог кормит сеть больше, чем забирает оборота"
+          file="kat-pril-vyruchka"
+          [ready]="catalogGaps().length > 0"
+          empty="Нет каталогов с известной себестоимостью — сравнить доли нельзя."
+          hint="Доля прибыли = прибыль каталога ÷ валовая прибыль периода; доля выручки = выручка каталога ÷ выручка. Разница в процентных пунктах показывает вклад в прибыль относительно оборота."
+        >
+          <div class="cmp-wrap">
+            <table class="gap">
+              <thead>
+                <tr>
+                  <th>Каталог</th>
+                  <th class="num">выручка</th>
+                  <th class="num">доля выручки</th>
+                  <th class="num">доля прибыли</th>
+                  <th class="num">Δ п.п.</th>
+                  <th class="num">маржа</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (r of catalogGaps(); track r.name) {
+                  <tr>
+                    <td>{{ r.name }}</td>
+                    <td class="num">{{ money(r.revenue) }}</td>
+                    <td class="num">{{ pct(r.revenueShare) }}</td>
+                    <td class="num">{{ pct(r.profitShare) }}</td>
+                    <td class="num gap-cell" [class.pos]="r.gap > 0" [class.neg]="r.gap < 0">
+                      {{ r.gap >= 0 ? '+' : '' }}{{ grouped(r.gap, 1) }}
+                    </td>
+                    <td class="num">{{ pct(r.margin) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </app-chart-card>
+      </div>
+    </section>
+
+    <section id="assortment">
       <h3>Позиции: ABC, XYZ и портфель</h3>
       <div class="grid">
         <app-chart-card
@@ -246,6 +563,7 @@
         </app-chart-card>
 
         <app-chart-card
+          class="wide"
           title="Матрица ABC × XYZ"
           sub="Сколько позиций и какая выручка в каждой клетке"
           file="matrica-abc-xyz"
@@ -332,6 +650,7 @@
         </app-chart-card>
 
         <app-chart-card
+          class="wide"
           title="Самые сильные отклонения спроса"
           sub="Конец периода против начала, %"
           file="trendy-sprosa"
@@ -344,11 +663,193 @@
       </div>
     </section>
 
-    <section>
+    }
+
+    @if (chartTab() === 'stores') {
+      <p class="tab-intro">
+        Магазины: кто даёт оборот, кто прибыль и где маржа ниже. «Прибыль против выручки» показывает,
+        кормит ли точка сеть или только забирает оборот.
+      </p>
+
+      <section>
+        <h3>Выручка магазинов</h3>
+        <div class="grid">
+          <app-chart-card
+            class="wide"
+            title="Магазины"
+            sub="Выручка магазина за период"
+            file="magaziny"
+            [ready]="d.stores.length > 0"
+            empty="За период нет ни одного сохранённого заказа — сравнить магазины нельзя."
+            hint="Выручка = Σ (упаковки × цена фасовки) заказов магазина с датой доставки в периоде. Наценка = валовая прибыль ÷ себестоимость × 100 по позициям с себестоимостью."
+          >
+            <app-rank-list [rows]="storeRows()" empty="Нет заказов за период" />
+          </app-chart-card>
+        </div>
+      </section>
+
+      <section>
+        <h3>Прибыль против выручки</h3>
+        <div class="grid">
+          <app-chart-card
+            class="wide"
+            title="Доля прибыли минус доля выручки"
+            sub="П.п.; положительное значение — магазин кормит сеть больше, чем забирает оборота"
+            file="mag-pril-vyruchka"
+            [ready]="storeGaps().length > 0"
+            empty="Нет магазинов с известной себестоимостью — сравнить доли нельзя."
+            hint="Доля прибыли = прибыль магазина ÷ валовая прибыль периода; доля выручки = выручка магазина ÷ выручка. Разница в процентных пунктах показывает вклад в прибыль относительно оборота."
+          >
+            <div class="cmp-wrap">
+              <table class="gap">
+                <thead>
+                  <tr>
+                    <th>Магазин</th>
+                    <th class="num">выручка</th>
+                    <th class="num">доля выручки</th>
+                    <th class="num">доля прибыли</th>
+                    <th class="num">Δ п.п.</th>
+                    <th class="num">маржа</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (r of storeGaps(); track r.name) {
+                    <tr>
+                      <td>{{ r.name }}</td>
+                      <td class="num">{{ money(r.revenue) }}</td>
+                      <td class="num">{{ pct(r.revenueShare) }}</td>
+                      <td class="num">{{ pct(r.profitShare) }}</td>
+                      <td class="num gap-cell" [class.pos]="r.gap > 0" [class.neg]="r.gap < 0">
+                        {{ r.gap >= 0 ? '+' : '' }}{{ grouped(r.gap, 1) }}
+                      </td>
+                      <td class="num">{{ pct(r.margin) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </app-chart-card>
+        </div>
+      </section>
+    }
+
+    @if (chartTab() === 'stock') {
+      <p class="tab-intro">
+        Запасы и потери: сколько дней хватит склада, какая часть остатка старая, что ниже минимума
+        и сколько стоят списания. Дни запаса и оборачиваемость — оценки: фактический выход производства
+        в CRM не ведётся.
+      </p>
+
+      <section class="facts">
+        <h3>Склад и потери в цифрах</h3>
+        <div class="facts-grid">
+          @for (f of stockFacts(); track f.label) {
+            <div class="fact static" [title]="f.hint">
+              <span class="fl">{{ f.label }}</span>
+              <b>{{ f.value }}</b>
+              @if (f.sub) { <span class="fs">{{ f.sub }}</span> }
+            </div>
+          }
+        </div>
+      </section>
+    }
+
+    @if (chartTab() === 'purchases') {
+      <p class="tab-intro">
+        Закупки: зависимость от поставщиков, инфляция закупочных цен и баланс «закупили / списали».
+        Соотношение прихода к списанию — ориентир: суммы в разных ценах и без фактического выхода.
+      </p>
+
+      <section class="facts">
+        <h3>Закупки в цифрах</h3>
+        <div class="facts-grid">
+          @for (f of purchaseFacts(); track f.label) {
+            <div class="fact static" [title]="f.hint">
+              <span class="fl">{{ f.label }}</span>
+              <b>{{ f.value }}</b>
+              @if (f.sub) { <span class="fs">{{ f.sub }}</span> }
+            </div>
+          }
+        </div>
+      </section>
+    }
+
+    @if (chartTab() === 'method') {
+      <p class="tab-intro">
+        Методика: откуда берутся цифры, как считаются коэффициенты и что эти данные принципиально
+        не учитывают. Здесь же — список графиков, для которых в системе пока нет исходных данных.
+      </p>
+
+    <section class="method">
+      <h3>Как считаются цифры</h3>
+      <div class="method-grid">
+        <div class="method-card">
+          <b>Выручка</b>
+          <p>Сохранённые заказы магазинов по датам доставки: упаковки × цена фасовки. Цены и себестоимость
+          берутся текущие, PDV не начисляется. Это отгрузки своим магазинам, а не розничные продажи.</p>
+        </div>
+        <div class="method-card">
+          <b>Прибыль и маржа</b>
+          <p>Считаются только по позициям с заданной себестоимостью. Выручка без себестоимости
+          показывается отдельно и в проценты не входит — иначе маржа была бы завышена.</p>
+        </div>
+        <div class="method-card">
+          <b>Мост выручки</b>
+          <p>Изменение = ценовой эффект + объёмный + структурный остаток. Цена и объём считаются через
+          среднюю выручку на кг; остаток — сдвиг доли каталогов и штучные позиции без веса.</p>
+        </div>
+        <div class="method-card">
+          <b>Концентрация и разрыв</b>
+          <p>Топ-3 — сумма долей трёх крупнейших; HHI — сумма квадратов долей. Разрыв = доля прибыли
+          минус доля выручки в п.п.: положительный означает, что объект кормит сеть.</p>
+        </div>
+        <div class="method-card">
+          <b>Запасы</b>
+          <p>Дни запаса = стоимость склада ÷ средние списания в день. GMROI = валовая прибыль ÷ средний
+          запас. Старение — по FIFO-приходам; ниже минимума — стоимость остатка к докупке.</p>
+        </div>
+        <div class="method-card">
+          <b>Потери</b>
+          <p>Списания — отрицательные движения склада по стоимости. Доля считается к выручке и к кг
+          отгрузки, причины — по типу документа движения.</p>
+        </div>
+        <div class="method-card">
+          <b>Закупки</b>
+          <p>Только проведённые накладные без PDV. Индекс цен взвешен по расходам на сырьё; приход/списание
+          сопоставляет стоимость закупок и списаний за период — это ориентир, а не точный расход.</p>
+        </div>
+        <div class="method-card">
+          <b>Труд</b>
+          <p>Человеко-часы из рецептуры × стоимость часа. Стоимость часа = средняя зарплата ÷ 173,33 ч
+          (40 ч × 52 недели ÷ 12). Считаются только позиции с заполненным полем «Чел.-ч / ед.».
+          Часы берутся из конечной рецептуры; время вложенных полуфабрикатов автоматически не
+          суммируется — его нужно учесть в конечной рецептуре.</p>
+        </div>
+        <div class="method-card">
+          <b>ABC и XYZ</b>
+          <p>A — до 80% накопленной выручки, B — до 95%, C — остальное. X — коэффициент вариации до 25%,
+          Y — до 50%, Z — выше. AX — стабильное ядро, CZ — кандидаты на вывод.</p>
+        </div>
+      </div>
+
+      <h3>Чего эти данные не учитывают</h3>
+      <ul class="method-list">
+        <li>Нет фактического выхода производства и реальных потерь партий — только нормативные потери в рецептурах.</li>
+        <li>Нет розничных продаж, трафика, конверсии, чеков покупателей и акций — CRM видит только отгрузки магазинам.</li>
+        <li>Нет фактических отгрузок и возвратов: заказ и выписанный документ не подтверждают, что товар принят магазином.</li>
+        <li>Нет инвентаризаций, поэтому расхождение «учётный остаток vs полка» не измеряется.</li>
+        <li>Нет постоянных расходов, аренды и труда — точку безубыточности и ROI не посчитать.</li>
+        <li>История продажных цен накапливается только в зафиксированных Otpremnica; до этого хранится одна текущая цена SKU.</li>
+        <li>Цена каждого поставщика есть только в накладных; средняя себестоимость склада смешивает поставщиков.</li>
+        <li>Человеко-часы — экспертная оценка в рецептуре; фактическое время работы в CRM не измеряется, зарплата берётся средней.</li>
+        <li>Труд вложенных полуфабрикатов не суммируется автоматически: в конечной рецептуре нужно указать общее время.</li>
+      </ul>
+    </section>
+
+    <section id="cost">
       <h3>Себестоимость по составу рецептуры</h3>
       <div class="grid">
         <app-chart-card
-          class="wide"
           title="Из чего складывается себестоимость проданного"
           sub="Столпы — сырьё, полуфабрикаты и тара по составу; пунктир — себестоимость, учтённая в фасовке"
           file="sostav-sebestoimosti"
@@ -375,8 +876,10 @@
         </app-chart-card>
       </div>
     </section>
+    }
 
-    <section>
+    @if (chartTab() === 'stock') {
+    <section id="stock">
       <h3>Склад</h3>
       <div class="grid">
         <app-chart-card
@@ -473,8 +976,10 @@
         </app-chart-card>
       </div>
     </section>
+    }
 
-    <section>
+    @if (chartTab() === 'purchases') {
+    <section id="purchases">
       <h3>Закупки</h3>
       <div class="grid">
         <app-chart-card
@@ -535,6 +1040,7 @@
         </app-chart-card>
 
         <app-chart-card
+          class="wide"
           title="Что подорожало и подешевело"
           sub="Изменение средней цены за период, %"
           file="izmenenie-cen"
@@ -546,12 +1052,13 @@
         </app-chart-card>
       </div>
     </section>
+    }
 
-    <section>
+    @if (chartTab() === 'stock') {
+    <section id="writeoffs">
       <h3>Списания сырья</h3>
       <div class="grid">
         <app-chart-card
-          class="wide"
           title="Списания по периодам"
           sub="Стоимость списаний (столбцы) и число документов (линия, правая шкала)"
           file="spisaniya-po-periodam"
@@ -579,6 +1086,9 @@
         </app-chart-card>
       </div>
     </section>
+    }
+
+    @if (chartTab() === 'method') {
 
     <section>
       <h3>Чего эти данные пока не дают</h3>
@@ -603,5 +1113,6 @@
         }
       }
     </section>
+    }
   }
 </div>

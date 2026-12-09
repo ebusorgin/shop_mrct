@@ -21,6 +21,9 @@ import {
   currencySettings,
   deliverySettings,
   documentsSettings,
+  laborSettings,
+  normalizeLabor,
+  saveLaborSettings,
   normalizeDocuments,
   saveDocumentsSettings,
   sheetSettings,
@@ -231,6 +234,27 @@ settingsRouter.put(
     res.json(next);
   })
 );
+
+// ============ ТРУД ============
+
+/** Средняя зарплата при 40-часовой неделе — база стоимости человеко-часа. */
+settingsRouter.get('/labor', wrap(async (_req, res) => {
+  res.json(await laborSettings());
+}));
+
+settingsRouter.put('/labor', wrap(async (req, res) => {
+  const next = normalizeLabor(req.body);
+  const before = await laborSettings();
+  await saveLaborSettings(next, req.user);
+  await audit(req.user, {
+    action: 'update',
+    entity: 'setting',
+    entityId: 'labor',
+    title: `Средняя зарплата: ${next.monthlySalary}`,
+    details: { from: before, to: next },
+  });
+  res.json(next);
+}));
 
 // ============ ФИКСАЦИЯ ДОКУМЕНТОВ ============
 

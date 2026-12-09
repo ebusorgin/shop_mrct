@@ -13,6 +13,7 @@ import { pool, tx } from '../db';
 import { sheetsPool, sheetsTx } from '../db-sheets';
 import { packagingLabel, packagingWeight } from './packagings';
 import { diffSheetTabs, type StoreRef } from './sheet-diff';
+import { sendPushToOffice } from './push';
 import type { Actor } from './audit';
 
 export const GOOGLE_SHEET_ID = '1YL2CweT4Lxjs3lPkRmfJjdY9VQ95yh7fbRFD-EhXXtE';
@@ -642,6 +643,9 @@ export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet
       (c) => `${c.tabName}: ${c.rowLabel} · ${c.columnLabel}: ${short(c.oldValue)} → ${short(c.newValue)}`
     );
     if (diff.total > diff.changes.length) lines.push(`… ещё ${diff.total - diff.changes.length}`);
+    const title = `Google-таблица: ${diff.total} ${plural(diff.total)}`;
+    const body = lines.join(String.fromCharCode(10));
+    let notificationId: number | null = null;
     await tx(async (client) => {
       for (const c of diff.changes) {
         await client.query(
@@ -655,11 +659,16 @@ export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet
           ]
         );
       }
-      await client.query(
-        `insert into notifications (kind, title, body, link) values ('sheet', $1, $2, '/sheet-changes')`,
-        [`Google-таблица: ${diff.total} ${plural(diff.total)}`, lines.join(String.fromCharCode(10))]
+      const inserted = await client.query<{ id: string }>(
+        `insert into notifications (kind, title, body, link) values ('sheet', $1, $2, '/sheet-changes')
+         returning id`,
+        [title, body]
       );
+      notificationId = Number(inserted.rows[0].id);
     });
+    // Push не должен задерживать или ломать синхронизацию таблицы.
+    void sendPushToOffice({ id: notificationId ?? undefined, title, body, url: '/sheet-changes', kind: 'sheet' })
+      .catch((e) => console.error('[push] рассылка:', e instanceof Error ? e.message : e));
   }
   return sheet;
 }

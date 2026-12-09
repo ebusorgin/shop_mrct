@@ -14,6 +14,7 @@ import { auditTx } from '../services/audit';
 import { monthlyExportXlsx } from '../services/monthly-export';
 import { chartsExportXlsx } from '../services/charts-export';
 import { chartsReport } from '../services/charts-report';
+import { laborReport } from '../services/labor-report';
 import { salesReport, statisticsReport, type SalesReportGroup } from '../services/sales-report';
 
 export const reportsRouter = Router();
@@ -134,6 +135,25 @@ reportsRouter.get(
     const { from, to } = parsePeriod(req);
     res.json(
       await chartsReport({
+        from,
+        to,
+        storeId: parseId(req.query.storeId, 'storeId'),
+        catalogId: parseId(req.query.catalogId, 'catalogId'),
+      })
+    );
+  })
+);
+
+/**
+ * GET /api/reports/labor?from=YYYY-MM-DD&to=YYYY-MM-DD&storeId=&catalogId=
+ * Труд по рецептурам: человеко-часы, стоимость по средней зарплате и полная экономика.
+ */
+reportsRouter.get(
+  '/labor',
+  wrap(async (req, res) => {
+    const { from, to } = parsePeriod(req);
+    res.json(
+      await laborReport({
         from,
         to,
         storeId: parseId(req.query.storeId, 'storeId'),

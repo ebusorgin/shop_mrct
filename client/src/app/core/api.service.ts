@@ -363,6 +363,12 @@ export class ApiService {
   saveSheetSettings$(body: M.SheetSettings): Observable<M.SheetSettings> {
     return this.http.put<M.SheetSettings>(`${this.base}/settings/sheet`, body);
   }
+  laborSettings$(): Observable<M.LaborSettings> {
+    return this.http.get<M.LaborSettings>(`${this.base}/settings/labor`);
+  }
+  saveLaborSettings$(body: M.LaborSettings): Observable<M.LaborSettings> {
+    return this.http.put<M.LaborSettings>(`${this.base}/settings/labor`, body);
+  }
 
   /** Уведомления офиса и история изменений Google-таблицы. */
   notifications$(): Observable<M.NotificationsResponse> {
@@ -370,6 +376,19 @@ export class ApiService {
   }
   readNotifications$(body: { all?: boolean; ids?: number[] }): Observable<{ ok: boolean }> {
     return this.http.post<{ ok: boolean }>(`${this.base}/notifications/read`, body);
+  }
+  /** Web Push: ключ VAPID, подписка браузера и проверочное уведомление. */
+  pushKey$(): Observable<{ publicKey: string }> {
+    return this.http.get<{ publicKey: string }>(`${this.base}/push/key`);
+  }
+  pushSubscribe$(subscription: M.PushSubscriptionJson): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/push/subscribe`, { subscription });
+  }
+  pushUnsubscribe$(endpoint: string): Observable<{ ok: boolean }> {
+    return this.http.post<{ ok: boolean }>(`${this.base}/push/unsubscribe`, { endpoint });
+  }
+  pushTest$(): Observable<{ sent: number }> {
+    return this.http.post<{ sent: number }>(`${this.base}/push/test`, {});
   }
   sheetChanges$(params: { from: string; to: string; q?: string; tab?: string; limit?: number }): Observable<M.SheetChangesResponse> {
     let hp = new HttpParams().set('from', params.from).set('to', params.to);
@@ -438,6 +457,19 @@ export class ApiService {
     if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
     if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
     return this.http.get<M.ChartsReport>(`${this.base}/reports/charts`, { params: hp });
+  }
+
+  /** Труд по рецептурам: человеко-часы и стоимость по средней зарплате. */
+  laborReport$(params: {
+    from: string;
+    to: string;
+    storeId?: number | null;
+    catalogId?: number | null;
+  }): Observable<M.LaborReport> {
+    let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
+    if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
+    return this.http.get<M.LaborReport>(`${this.base}/reports/labor`, { params: hp });
   }
 
   /** Те же числа, что на вкладке «Графики», листом на группу графиков + методика. */

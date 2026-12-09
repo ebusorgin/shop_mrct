@@ -203,7 +203,7 @@ export function buildChart(
       const y = yOf(Math.max(v, 0));
       const yBase = yOf(Math.min(v, 0));
       bars.push({
-        x: offset,
+        x: offset + band * i,
         y,
         w: barW,
         h: Math.max(1, yBase - y),

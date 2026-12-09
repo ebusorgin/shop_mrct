@@ -54,6 +54,7 @@ interface RecipeDraft {
   catalogId: number | null;
   unitId: number | null;
   portionQty: number;
+  laborHours: number | null;
   description: string;
   nodes: NodeDraft[];
   skus: SkuDraft[];
@@ -423,6 +424,11 @@ const nextKey = (): number => draftKey++;
                       }
                     </select>
                   </label>
+                  <label class="f" title="Необязательно: человеко-часы на 1 кг/л (для массы и объёма) или на 1 шт выхода. Пусто — труд по рецептуре не считается.">
+                    {{ laborUnitLabel() }}
+                    <input type="number" min="0" step="any" [ngModel]="d.laborHours ?? ''"
+                           (ngModelChange)="setLaborHours($event)" placeholder="не задано" />
+                  </label>
                 </div>
                 <div class="sum-status">{{ sumStatus() }}</div>
               </div>
@@ -731,6 +737,15 @@ export class RecipesComponent implements OnInit {
     return this.data()?.units.find((u) => u.id === id)?.code ?? '';
   });
 
+  readonly laborUnitLabel = computed(() => {
+    const id = this.draft()?.unitId;
+    const dimension = this.data()?.units.find((u) => u.id === id)?.dimension;
+    if (dimension === 'mass') return 'Чел.-ч / кг';
+    if (dimension === 'volume') return 'Чел.-ч / л';
+    if (dimension === 'count') return 'Чел.-ч / шт';
+    return 'Чел.-ч / ед.';
+  });
+
   readonly ingredientSum = computed<{ value: number; partial: boolean; unitCode: string } | null>(() => {
     const d = this.draft();
     if (!d || !d.nodes.length) return null;
@@ -916,6 +931,7 @@ export class RecipesComponent implements OnInit {
       catalogId: recipe.catalogId,
       unitId: recipe.unitId,
       portionQty: recipe.portionQty,
+      laborHours: recipe.laborHours,
       description: recipe.description,
       nodes: recipe.nodes.map((n) => ({
         key: nextKey(),
@@ -955,6 +971,11 @@ export class RecipesComponent implements OnInit {
   setUnit(value: unknown): void {
     const id = Number(value);
     this.setField({ unitId: Number.isInteger(id) && id > 0 ? id : null });
+  }
+
+  setLaborHours(value: unknown): void {
+    const raw = value == null || value === '' ? null : Number(value);
+    this.setField({ laborHours: raw != null && Number.isFinite(raw) && raw >= 0 ? raw : null });
   }
 
   private componentUnitCode(n: NodeDraft): string | null {
@@ -1222,6 +1243,7 @@ export class RecipesComponent implements OnInit {
       catalogId: d.catalogId,
       unitId: d.unitId,
       portionQty: d.portionQty,
+      laborHours: d.laborHours,
       description: d.description,
       nodes: d.nodes.map((n) => ({
         materialId: n.materialId,

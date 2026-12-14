@@ -38,10 +38,10 @@
     </svg>
     Печать / PDF
   </button>
-  @if (!storeMode && date) {
+  @if (date) {
     <button type="button" class="btn" (click)="downloadZip()"
             [disabled]="loading() || pdfBusy() || !documents().length"
-            title="Скачать документы даты в PDF; если документов несколько — одним zip-архивом">
+            [title]="storeMode ? 'Скачать свою Otpremnica в PDF' : 'Скачать документы даты в PDF; если документов несколько — одним zip-архивом'">
       {{ pdfBusy() ? 'Формируем PDF…' : '⬇ Скачать PDF' }}
     </button>
   }

@@ -496,6 +496,10 @@ export class ApiService {
   myOrderReport$(date: string): Observable<M.OrderReport> {
     return this.http.get<M.OrderReport>(`${this.base}/store/orders/report`, { params: { date } });
   }
+  /** Своя Otpremnica за дату файлом PDF: один документ, имя из Content-Disposition. */
+  myOrderReportPdf$(date: string): Observable<HttpResponse<Blob>> {
+    return this.http.get(`${this.base}/store/orders/report/pdf`, { params: { date }, responseType: 'blob', observe: 'response' });
+  }
 
   // ---- журнал действий (кто, что, когда) ----
   audit$(params: Record<string, string> = {}): Observable<M.AuditPage> {

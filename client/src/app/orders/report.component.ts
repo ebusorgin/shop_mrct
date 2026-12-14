@@ -439,12 +439,15 @@ export class OrderReportComponent implements OnInit {
     window.print();
   }
 
-  /** Скачать документы даты: один — PDF, несколько — zip-архив. */
+  /** Скачать документы даты: офису — один PDF или zip-архив, магазину — свой PDF. */
   downloadZip(): void {
     if (!this.date || this.pdfBusy() || !this.documents().length) return;
     this.pdfBusy.set(true);
     this.pdfErr.set('');
-    this.api.downloadOrderReportFile$(this.date, this.storeId(), this.priceMode(), this.vatRate(), this.lang(), this.sort()).pipe(
+    const request$ = this.storeMode
+      ? this.api.myOrderReportPdf$(this.date)
+      : this.api.downloadOrderReportFile$(this.date, this.storeId(), this.priceMode(), this.vatRate(), this.lang(), this.sort());
+    request$.pipe(
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.pdfBusy.set(false)),
     ).subscribe({

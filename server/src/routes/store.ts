@@ -7,6 +7,7 @@
  *   PUT /api/store/orders/current — сохранить/изменить заказ до срока приёма
  *   GET /api/store/orders/archive — история заказов своей точки по датам доставки
  *   GET /api/store/orders/report — отчёт-отгрузка своей точки за дату доставки
+ *   GET /api/store/orders/report/pdf — тот же отчёт файлом PDF (Otpremnica-<номер>.pdf)
  */
 import { Router } from 'express';
 import { pool, tx } from '../db';
@@ -15,6 +16,7 @@ import { audit } from '../services/audit';
 import { requireStore } from '../services/auth';
 import { orderArchive } from '../services/order-archive';
 import { orderReport } from '../services/order-report';
+import { createReportPdf } from '../services/order-report-pdf';
 import { deliveryWindows } from '../services/order-window';
 import { ensureOrderableSkus, storeOrderCatalog } from '../services/store-catalog';
 
@@ -146,6 +148,32 @@ storeRouter.get(
       throw new ApiError(400, 'date: требуется дата в формате YYYY-MM-DD');
     }
     res.json(await orderReport(date, storeId));
+  })
+);
+
+/**
+ * PDF своей Otpremnica за дату доставки: файл Otpremnica-<номер>.pdf.
+ * Магазин видит только собственный документ — storeId берём из сессии.
+ */
+storeRouter.get(
+  '/orders/report/pdf',
+  requireStore,
+  wrap(async (req, res) => {
+    const storeId = req.user?.storeId as number;
+    const date = typeof req.query['date'] === 'string' ? req.query['date'] : '';
+    const parsed = new Date(`${date}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+      throw new ApiError(400, 'date: требуется дата в формате YYYY-MM-DD');
+    }
+    const { documents } = await orderReport(date, storeId);
+    const doc = documents[0];
+    if (!doc) throw new ApiError(404, 'За эту дату нет документа');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="Otpremnica-${doc.number}.pdf"`);
+    const pdf = createReportPdf(doc);
+    pdf.pipe(res);
+    pdf.end();
   })
 );
 

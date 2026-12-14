@@ -6,7 +6,7 @@ import { CommonModule } from '@angular/common';
 import { TranslatePipe } from '@ngx-translate/core';
 import { ApiService } from '../core/api.service';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { AppSettings, DeliveryRule, DocumentsSettings, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
+import { AppSettings, DeliveryRule, DocumentsSettings, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, OverheadSettings, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
 import { fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 import { CURRENCY_PRESETS, setCurrencySymbol } from '../core/currency';
 import { packagingLabel } from '../core/packaging-label';
@@ -54,7 +54,7 @@ function isoDateLabel(value: string): string {
 }
 
 /** Разделы верхнего меню настроек. */
-type SettingsTab = 'delivery' | 'currency' | 'production' | 'labor' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
+type SettingsTab = 'delivery' | 'currency' | 'production' | 'labor' | 'overheads' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
 
 type ProductionFieldKey = Exclude<keyof ProductionSettings, 'accounts' | 'note'>;
 
@@ -228,9 +228,9 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
     .prod-accounts { max-width:420px; }
     .prod-accounts textarea, .prod-note textarea { width:100%; font:inherit; font-size:13px; resize:vertical; }
 
-    /* ---------- верхнее меню: вкладки браузерного вида, у каждой свой контент ---------- */
-    .settings-tabs { margin:0 0 20px; }
-    .settings-tabbody .settings-section { margin:0; border-top:0; border-radius:0 0 14px 14px; }
+    /* ---------- верхнее меню: пилюли по группам, у каждой свой контент ---------- */
+    .settings-tabs { margin:0 0 16px; }
+    .settings-tabbody .settings-section { margin:0; }
     .settings-section { margin:0 0 18px; padding:22px; border:1px solid var(--border); border-radius:14px; background:var(--panel); box-shadow:0 5px 18px rgba(15,23,42,.035); }
     .settings-section > h3 { display:flex; align-items:center; gap:9px; margin:0 0 7px; font-size:17px; font-weight:700; letter-spacing:-.015em; }
     .settings-section > .muted { max-width:850px; margin-bottom:16px !important; line-height:1.55; }
@@ -381,8 +381,7 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
       .settings-topbar { align-items:flex-start; }
       .settings-top-actions { gap:6px; }
       .settings-section, .delivery-block { padding:16px 12px; border-radius:11px; }
-      .settings-tabbody .settings-section { border-radius:0 0 11px 11px; }
-      .settings-tabs { margin-bottom:14px; }
+      .settings-tabs { margin-bottom:12px; }
       .settings-section .tbl { display:block; overflow-x:auto; white-space:nowrap; }
       .delivery-head { gap:14px; }
       .delivery-tabs { flex-wrap:wrap; }
@@ -415,7 +414,7 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
     @if (msg()) { <div class="ok-msg">{{ msg() }}</div> }
 
     <div class="settings-tabs">
-      <app-tab-strip [tabs]="settingsTabs" [active]="settingsTab()" ariaLabel="Разделы настроек"
+      <app-tab-strip [tabs]="settingsTabs" [active]="settingsTab()" [wrap]="true" ariaLabel="Разделы настроек"
                      (pick)="openSettingsTab($event)" />
       <div class="settings-tabbody">
 
@@ -736,6 +735,49 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
       @else if (laborMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ laborMsg() }}</div> }
     </div>
 
+    <!-- Расходы производства -->
+    <div id="settings-panel-overheads" class="panel settings-section" role="tabpanel"
+         aria-labelledby="settings-tab-overheads" [hidden]="settingsTab() !== 'overheads'">
+      <h3>Расходы производства</h3>
+      <p class="muted" style="font-size:12px; margin:0 0 14px; max-width:760px; line-height:1.55">
+        Постоянные месячные расходы. В «Отчёты → Экономика» они разносятся на выбранный период
+        пропорционально дням и добавляются к сырью и труду; «в распоряжении» — выручка минус все расходы.
+      </p>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; align-items:end">
+        <label class="f">Аренда, {{ currencyDraft().trim() || 'дин.' }} / мес
+          <input type="number" min="0" step="0.01" [ngModel]="overheads().rentMonthly"
+                 (ngModelChange)="setOverhead('rentMonthly', $event)" [disabled]="overheadsSaving()" />
+        </label>
+        <label class="f">Электричество, {{ currencyDraft().trim() || 'дин.' }} / мес
+          <input type="number" min="0" step="0.01" [ngModel]="overheads().electricityMonthly"
+                 (ngModelChange)="setOverhead('electricityMonthly', $event)" [disabled]="overheadsSaving()" />
+        </label>
+        <label class="f">Налоги, {{ currencyDraft().trim() || 'дин.' }} / мес
+          <input type="number" min="0" step="0.01" [ngModel]="overheads().taxesMonthly"
+                 (ngModelChange)="setOverhead('taxesMonthly', $event)" [disabled]="overheadsSaving()" />
+        </label>
+        <label class="f">Зарплата (прочие), {{ currencyDraft().trim() || 'дин.' }} / мес
+          <input type="number" min="0" step="0.01" [ngModel]="overheads().salaryOtherMonthly"
+                 (ngModelChange)="setOverhead('salaryOtherMonthly', $event)" [disabled]="overheadsSaving()" />
+        </label>
+        <label class="f">Прочее, {{ currencyDraft().trim() || 'дин.' }} / мес
+          <input type="number" min="0" step="0.01" [ngModel]="overheads().otherMonthly"
+                 (ngModelChange)="setOverhead('otherMonthly', $event)" [disabled]="overheadsSaving()" />
+        </label>
+        <div style="display:flex; flex-direction:column; gap:2px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg)">
+          <span style="font-size:10.5px; font-weight:700; letter-spacing:.3px; text-transform:uppercase; color:var(--muted)">Итого в месяц</span>
+          <b style="font-size:17px">{{ trim(overheadsMonthlyTotal()) }} {{ currencyDraft().trim() || 'дин.' }}</b>
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button type="button" class="btn primary" (click)="saveOverheads()" [disabled]="overheadsSaving()">
+          {{ overheadsSaving() ? 'Сохраняю…' : 'Сохранить' }}
+        </button>
+      </div>
+      @if (overheadsErr()) { <div class="err" style="margin-top:10px" role="alert">{{ overheadsErr() }}</div> }
+      @else if (overheadsMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ overheadsMsg() }}</div> }
+    </div>
+
     <div id="settings-panel-gpt" class="panel settings-section" role="tabpanel"
          aria-labelledby="settings-tab-gpt" [hidden]="settingsTab() !== 'gpt'">
       <h3>🤖 GPT и подключение к OpenAI</h3>
@@ -987,7 +1029,8 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
           <b>Автообновление таблицы</b>
           <span>
             Как часто сервер сам скачивает Google-таблицу и сравнивает листы с прошлым состоянием.
-            Изменения попадают в «Изменения таблицы» и в уведомления. 0 — только по кнопке.
+            Изменения попадают в «Изменения таблицы» и в уведомления, а заказы на изменённые дни
+            сразу сохраняются в базу — как кнопка «Синхронизировать историю». 0 — только по кнопке.
           </span>
         </div>
         <label class="delivery-cutoff-field">
@@ -1006,7 +1049,8 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
         <div class="excel-sync-info">
           <b>История заказов из листов</b>
           <span>Кнопка «Синхронизировать историю» раскладывает сохранённые листы по магазинам и датам
-            и записывает заказы в архив. Повторный запуск обновляет те же заказы. Количество в клетке
+            и записывает заказы в архив. При включённом автообновлении это происходит само — для дней,
+            которые изменились в таблице. Повторный запуск обновляет те же заказы. Количество в клетке
             листа — в единице строки «Ед-ца изм-я»: кг/л пересчитываются в упаковки по весу фасовки,
             «порц» — уже упаковки, остаток дроби округляется вверх. Листы без даты и копии пропускаются.</span>
         </div>
@@ -1225,18 +1269,19 @@ export class SettingsComponent implements OnInit {
   settingsTab = signal<SettingsTab>('delivery');
 
   readonly settingsTabs: TabItem[] = [
-    { id: 'delivery', label: 'Доставки', icon: '📅', buttonId: 'settings-tab-delivery', panelId: 'settings-panel-delivery' },
-    { id: 'currency', label: 'Валюта', icon: '💱', buttonId: 'settings-tab-currency', panelId: 'settings-panel-currency' },
-    { id: 'production', label: 'Реквизиты производства', icon: '🏭', buttonId: 'settings-tab-production', panelId: 'settings-panel-production' },
-    { id: 'labor', label: 'Труд и зарплата', buttonId: 'settings-tab-labor', panelId: 'settings-panel-labor' },
-    { id: 'gpt', label: 'GPT и прокси', icon: '🤖', buttonId: 'settings-tab-gpt', panelId: 'settings-panel-gpt' },
-    { id: 'qoder', label: 'Чат с Qoder', icon: '💬', buttonId: 'settings-tab-qoder', panelId: 'settings-panel-qoder' },
-    { id: 'categories', label: 'Категории склада', icon: '📦', buttonId: 'settings-tab-categories', panelId: 'settings-panel-categories' },
-    { id: 'catalogs', label: 'Каталоги продукции', icon: '🥗', buttonId: 'settings-tab-catalogs', panelId: 'settings-panel-catalogs' },
-    { id: 'tare', label: 'Тара', icon: '🫙', buttonId: 'settings-tab-tare', panelId: 'settings-panel-tare' },
-    { id: 'excel', label: 'Синхронизация Excel', icon: '📄', buttonId: 'settings-tab-excel', panelId: 'settings-panel-excel' },
-    { id: 'labels', label: 'Наклейки', icon: '🏷️', buttonId: 'settings-tab-labels', panelId: 'settings-panel-labels' },
-    { id: 'audit', label: 'Аудит', icon: '📜', buttonId: 'settings-tab-audit', panelId: 'settings-panel-audit' },
+    { id: 'delivery', label: 'Доставки', icon: '📅', group: 'Документы', buttonId: 'settings-tab-delivery', panelId: 'settings-panel-delivery' },
+    { id: 'production', label: 'Реквизиты', icon: '🏭', hint: 'Реквизиты производства', group: 'Документы', buttonId: 'settings-tab-production', panelId: 'settings-panel-production' },
+    { id: 'labels', label: 'Наклейки', icon: '🏷️', group: 'Документы', buttonId: 'settings-tab-labels', panelId: 'settings-panel-labels' },
+    { id: 'currency', label: 'Валюта', icon: '💱', group: 'Цены и затраты', buttonId: 'settings-tab-currency', panelId: 'settings-panel-currency' },
+    { id: 'labor', label: 'Труд', hint: 'Труд и зарплата', group: 'Цены и затраты', buttonId: 'settings-tab-labor', panelId: 'settings-panel-labor' },
+    { id: 'overheads', label: 'Расходы', hint: 'Расходы производства', group: 'Цены и затраты', buttonId: 'settings-tab-overheads', panelId: 'settings-panel-overheads' },
+    { id: 'categories', label: 'Категории', icon: '📦', hint: 'Категории склада', group: 'Справочники', buttonId: 'settings-tab-categories', panelId: 'settings-panel-categories' },
+    { id: 'catalogs', label: 'Каталоги', icon: '🥗', hint: 'Каталоги продукции', group: 'Справочники', buttonId: 'settings-tab-catalogs', panelId: 'settings-panel-catalogs' },
+    { id: 'tare', label: 'Тара', icon: '🫙', group: 'Справочники', buttonId: 'settings-tab-tare', panelId: 'settings-panel-tare' },
+    { id: 'gpt', label: 'GPT', icon: '🤖', hint: 'GPT и прокси', group: 'Интеграции', buttonId: 'settings-tab-gpt', panelId: 'settings-panel-gpt' },
+    { id: 'excel', label: 'Excel', icon: '📄', hint: 'Синхронизация Excel', group: 'Интеграции', buttonId: 'settings-tab-excel', panelId: 'settings-panel-excel' },
+    { id: 'qoder', label: 'Qoder', icon: '💬', hint: 'Чат с Qoder', group: 'Интеграции', buttonId: 'settings-tab-qoder', panelId: 'settings-panel-qoder' },
+    { id: 'audit', label: 'Аудит', icon: '📜', hint: 'Журнал действий', buttonId: 'settings-tab-audit', panelId: 'settings-panel-audit' },
   ];
 
   openSettingsTab(id: string): void {
@@ -1247,6 +1292,7 @@ export class SettingsComponent implements OnInit {
     if (tab === 'labels') this.loadLabels();
     if (tab === 'production') this.loadProduction();
     if (tab === 'labor') this.loadLaborPolicy();
+    if (tab === 'overheads') this.loadOverheads();
   }
 
   // ---- наклейки на товары ----
@@ -1734,6 +1780,26 @@ export class SettingsComponent implements OnInit {
     return salary != null && salary > 0 ? salary / this.laborMonthlyHours : null;
   });
 
+  // ---- накладные расходы производства ----
+  overheads = signal<OverheadSettings>({
+    rentMonthly: 0,
+    electricityMonthly: 0,
+    taxesMonthly: 0,
+    salaryOtherMonthly: 0,
+    otherMonthly: 0,
+  });
+  overheadsSaving = signal(false);
+  overheadsErr = signal('');
+  overheadsMsg = signal('');
+  readonly overheadsMonthlyTotal = computed(() => {
+    const o = this.overheads();
+    return (
+      Math.round(
+        (o.rentMonthly + o.electricityMonthly + o.taxesMonthly + o.salaryOtherMonthly + o.otherMonthly) * 100
+      ) / 100
+    );
+  });
+
   docIssueTime = signal('23:59');
   docIssueSaving = signal(false);
   docIssueErr = signal('');
@@ -2090,8 +2156,38 @@ export class SettingsComponent implements OnInit {
     });
   }
 
-  loadDocPolicy(): void {
-    this.api.documentsSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+  loadOverheads(): void {
+    this.overheadsErr.set('');
+    this.api.overheadSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => this.overheads.set(s),
+      error: (e: unknown) => this.overheadsErr.set(`Не удалось загрузить расходы: ${httpErr(e)}`),
+    });
+  }
+
+  setOverhead(field: keyof OverheadSettings, value: unknown): void {
+    const n = value === '' || value == null ? 0 : Number(value);
+    if (!Number.isFinite(n) || n < 0) return;
+    this.overheads.update((o) => ({ ...o, [field]: n }));
+  }
+
+  saveOverheads(): void {
+    this.overheadsSaving.set(true);
+    this.overheadsErr.set('');
+    this.overheadsMsg.set('');
+    this.api.saveOverheadSettings$(this.overheads()).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (s) => {
+        this.overheadsSaving.set(false);
+        this.overheads.set(s);
+        this.overheadsMsg.set('Сохранено: вкладка «Экономика» пересчитается');
+      },
+      error: (e: unknown) => {
+        this.overheadsSaving.set(false);
+        this.overheadsErr.set(`Не удалось сохранить: ${httpErr(e)}`);
+      },
+    });
+  }
+
+  loadDocPolicy(): void {    this.api.documentsSettings$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (s) => this.docIssueTime.set(s.issueTime),
       error: (e: unknown) => this.docIssueErr.set(`Не удалось загрузить время фиксации: ${httpErr(e)}`),
     });

@@ -1,0 +1,40 @@
+[Unit]
+Description=MIX markt CRM: backup of PostgreSQL database and uploads
+Documentation=https://github.com/ (repo README, section «Бэкапы»)
+# Работает после локального PostgreSQL; если БД на другом хосте — строки можно убрать.
+Wants=postgresql.service
+After=postgresql.service
+#
+# Установка (пути — /opt/mixmarkt-crm, запуск от пользователя mixmarkt):
+#   # 1. скрипт из репозитория кладём рядом с остальными bin-скриптами сервиса
+#   sudo install -m 755 scripts/backup-crm.sh /opt/mixmarkt-crm/bin/backup-crm.sh
+#   # 2. каталог бэкапов должен быть доступен пользователю сервиса на запись
+#   sudo install -d -m 750 -o mixmarkt -g mixmarkt /opt/mixmarkt-crm/backups
+#   # 3. .env читается тем же пользователем: sudo chown mixmarkt:mixmarkt /opt/mixmarkt-crm/server/.env
+#   # 4. unit-файлы
+#   sudo install -m 644 deploy/systemd/mixmarkt-backup.service /etc/systemd/system/
+#   sudo install -m 644 deploy/systemd/mixmarkt-backup.timer   /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mixmarkt-backup.timer
+#   # 5. проверка вручную (получится файл в /opt/mixmarkt-crm/backups)
+#   sudo systemctl start mixmarkt-backup.service
+#   journalctl -u mixmarkt-backup.service -n 50 --no-pager
+#   tail -f /opt/mixmarkt-crm/backups/backup.log
+#
+# Удалить автоматизацию: sudo systemctl disable --now mixmarkt-backup.timer
+
+[Service]
+Type=oneshot
+User=mixmarkt
+Group=mixmarkt
+WorkingDirectory=/opt/mixmarkt-crm
+Environment=APP_DIR=/opt/mixmarkt-crm
+ExecStart=/opt/mixmarkt-crm/bin/backup-crm.sh
+# бэкап большого каталога uploads может идти долго — свой таймаут вместо стандартного
+TimeoutStartSec=3600
+# не мешаем работающему сервису
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# дампы содержат данные клиентов — не делаем их доступными посторонним
+UMask=0027

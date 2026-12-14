@@ -10,6 +10,7 @@ import { convertAcross, type ProdConv } from '../services/expansion';
 import { ingestWaybill } from './waybills';
 import { audit, auditTx, type Actor } from '../services/audit';
 import { logSink, type LogKind } from '../services/ws-log';
+import { readUploadBatch, storeUploads } from '../services/import-files';
 import {
   detectRotationsAsync,
   prepareVisionFilesAsync,
@@ -695,37 +696,14 @@ importRouter.post(
       const mime = (typeof body.mime === 'string' && body.mime) || guessMime(fileName);
       list = [{ fileName, mime, base64 }];
     }
-    if (list.length > 8) throw new ApiError(400, 'Не больше 8 фото на одну накладную');
-
-    const bufs: Buffer[] = [];
-    let totalBytes = 0;
-    for (const f of list) {
-      if (!/^image\/(png|jpeg|jpg|webp|gif)$|^application\/pdf$/.test(f.mime)) {
-        throw new ApiError(400, 'Поддерживаются png/jpg/webp/gif и pdf');
-      }
-      const buf = Buffer.from(f.base64, 'base64');
-      if (buf.length < 100) throw new ApiError(400, `Файл «${f.fileName}» пустой`);
-      if (buf.length > 15 * 1024 * 1024) throw new ApiError(400, `Файл «${f.fileName}» больше 15 МБ`);
-      totalBytes += buf.length;
-      bufs.push(buf);
-    }
-    if (totalBytes > 24 * 1024 * 1024) throw new ApiError(400, 'Пакет фото больше 24 МБ — снимайте по ближе и по одному листу за раз');
-
-    // сохранить вложения: первый файл — главный, остальные — листы
-    fs.mkdirSync(config.uploadsDir, { recursive: true });
-    const saveOne = (name: string, buf: Buffer): string => {
-      const safe = name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-40) || 'doc';
-      const stored = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safe}`;
-      fs.writeFileSync(path.join(config.uploadsDir, stored), buf);
-      return stored;
-    };
-    const storedFiles = list.map((f, idx) => saveOne(f.fileName, bufs[idx]));
+    const batch = readUploadBatch(list);
+    const storedFiles = await storeUploads(batch.files);
     const fileName = list[0].fileName;
     const storedFile = storedFiles[0];
     const extraStored = storedFiles.slice(1).map((stored, idx) => ({ stored, name: list[idx + 1].fileName }));
     log(
       'stage',
-      `Файл получен: ${fileName}${list.length > 1 ? ` + ещё ${list.length - 1} (${list.length} листа)` : ''} · ${(totalBytes / 1024).toFixed(0)} КБ`
+      `Файл получен: ${fileName}${list.length > 1 ? ` + ещё ${list.length - 1} (${list.length} листа)` : ''} · ${(batch.totalBytes / 1024).toFixed(0)} КБ`
     );
     log('stage', 'Готовлю каталог и единицы склада…');
 
@@ -1047,33 +1025,13 @@ importRouter.post(
       const fileName = reqStr(body, 'fileName');
       list = [{ fileName, mime: (typeof body.mime === 'string' && body.mime) || guessMime(fileName), base64: reqStr(body, 'base64') }];
     }
-    if (list.length > 8) throw new ApiError(400, 'Не больше 8 фото на одну накладную');
-    const bufs: Buffer[] = [];
-    let totalBytes = 0;
-    for (const f of list) {
-      if (!/^image\/(png|jpeg|jpg|webp|gif)$|^application\/pdf$/.test(f.mime)) {
-        throw new ApiError(400, 'Поддерживаются png/jpg/webp/gif и pdf');
-      }
-      const buf = Buffer.from(f.base64, 'base64');
-      if (buf.length < 100) throw new ApiError(400, `Файл «${f.fileName}» пустой`);
-      if (buf.length > 15 * 1024 * 1024) throw new ApiError(400, `Файл «${f.fileName}» больше 15 МБ`);
-      totalBytes += buf.length;
-      bufs.push(buf);
-    }
-    if (totalBytes > 24 * 1024 * 1024) throw new ApiError(400, 'Пакет фото больше 24 МБ — снимайте ближе и по одному листу');
-
-    fs.mkdirSync(config.uploadsDir, { recursive: true });
-    const storedFiles = list.map((f, idx) => {
-      const safe = f.fileName.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-40) || 'doc';
-      const stored = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safe}`;
-      fs.writeFileSync(path.join(config.uploadsDir, stored), bufs[idx]);
-      return stored;
-    });
+    const batch = readUploadBatch(list);
+    const storedFiles = await storeUploads(batch.files);
     const result = await runInvoiceParseCli({
       actor: req.user,
       jobId: typeof body.jobId === 'string' ? body.jobId : '',
       debug: body.debug === true,
-      files: list.map((f, idx) => ({ fileName: f.fileName, mime: f.mime, buf: bufs[idx], stored: storedFiles[idx] })),
+      files: batch.files.map((f, idx) => ({ fileName: f.fileName, mime: f.mime, buf: f.buffer, stored: storedFiles[idx] })),
     });
     res.json(result);
   })

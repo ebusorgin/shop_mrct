@@ -6,7 +6,9 @@ set client_encoding = 'utf8';
 -- MIX markt CRM — единственный файл инициализации БД.
 -- Выполняется при каждом старте сервера (src/init-db.ts) и идемпотентен:
 -- повторный запуск не меняет существующую схему и данные.
--- Новые изменения схемы добавляйте сюда же с IF NOT EXISTS.
+-- Новые изменения схемы добавляйте сюда же с IF NOT EXISTS — либо, если без
+-- разрушительного DDL/DML не обойтись, отдельным файлом sql/migrations/NNNN-*.sql.
+-- Файлы миграций применяются один раз, с контролем sha256 в schema_migrations.
 --
 -- Единицы измерения: всё хранится в БАЗОВЫХ единицах —
 --   mass -> граммы (г), volume -> миллилитры (мл), count -> штуки (шт).
@@ -22,27 +24,22 @@ create table if not exists app_migrations (
   applied_at timestamptz not null default now()
 );
 
--- ---------- Очистка от удалённых модулей ----------
+-- Реестр версионированных миграций схемы (sql/migrations/*.sql).
+-- Применяется в src/init-db.ts после этого файла; здесь только сама таблица.
+-- Никогда не удаляйте её: потеря реестра приведёт к повторному выполнению файлов.
+create table if not exists schema_migrations (
+  name       text primary key,
+  checksum   text not null,
+  applied_at timestamptz not null default now()
+);
+-- Совместимость с ранней версией реестра (без checksum): добавляем колонку и
+-- забываем записи без контрольной суммы — их файлы уже не существуют, а
+-- миграции 0001/0002 идемпотентны и применятся заново один раз.
+alter table schema_migrations add column if not exists checksum text;
+delete from schema_migrations where checksum is null;
 
-drop table if exists schema_migrations;
-drop table if exists order_changes cascade;
-drop table if exists orders cascade;
-drop table if exists order_tabs cascade;
-drop table if exists order_categories cascade;
-drop table if exists writeoff_runs cascade;
-drop function if exists orders_audit_fn() cascade;
--- Старая история выпусков заменена новой моделью; таблицы больше не используются.
-drop table if exists production_batch_items cascade;
-drop table if exists production_batches cascade;
--- Старая модель полуфабрикатов/техкарт удалена; рецептуры живут в products/product_nodes.
-drop table if exists product_packagings cascade;
-drop table if exists tech_card_items cascade;
-drop table if exists tech_cards cascade;
-drop table if exists semi_inputs cascade;
-drop table if exists semi_products cascade;
-
--- Исторические колонки старой модели больше не нужны.
-alter table if exists store_order_items drop column if exists legacy_packaging_id;
+-- Разрушительный DDL (удаление legacy-таблиц и колонок) здесь больше не выполняется:
+-- он перенесён в sql/migrations/0001-legacy-cleanup.sql и применяется один раз.
 
 -- ---------- Справочники и склад ----------
 
@@ -286,6 +283,21 @@ alter table packages add column if not exists photo_data bytea;
 alter table packages add column if not exists photo_at timestamptz;
 
 -- Движения тары: приход, списание и корректировка.
+-- Пользователи: создаются до package_movements, потому что она ссылается на users.
+-- Остальные зависимости users -> stores добавляются FK-блоком ниже.
+create table if not exists users (
+  id            serial primary key,
+  login         text not null,
+  password_hash text not null,
+  is_admin      boolean not null default false,
+  active        boolean not null default true,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  last_login_at timestamptz,
+  full_name     varchar(50),
+  store_id      int
+);
+
 create table if not exists package_movements (
   id         bigserial primary key,
   package_id int not null references packages(id) on delete cascade,
@@ -492,19 +504,6 @@ create table if not exists stores (
 
 -- мягкое удаление: точка скрывается из справочника, история и заказы остаются
 alter table stores add column if not exists deleted_at timestamptz;
-
-create table if not exists users (
-  id            serial primary key,
-  login         text not null,
-  password_hash text not null,
-  is_admin      boolean not null default false,
-  active        boolean not null default true,
-  created_at    timestamptz not null default now(),
-  updated_at    timestamptz not null default now(),
-  last_login_at timestamptz,
-  full_name     varchar(50),
-  store_id      int
-);
 
 -- Даты доставок, выбранные вручную в календаре; магазинные пользователи не управляют календарём.
 -- Повторяющиеся доставки живут в справочнике delivery_schedule_period и сюда не записываются.

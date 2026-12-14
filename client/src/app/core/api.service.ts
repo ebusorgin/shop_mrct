@@ -188,48 +188,6 @@ export class ApiService {
     }[]>(`${this.base}/recipes/skus`);
   }
 
-  // ---- production map (единый граф производства) ----
-  productionMap$(): Observable<M.ProductionMap> {
-    return this.http.get<M.ProductionMap>(`${this.base}/production-map`);
-  }
-  saveProductionMap(body: unknown): Observable<{
-    ok: boolean;
-    version: number;
-    warnings: { opUid: number; opName: string; plan: number; net: number; diff: number }[];
-  }> {
-    return this.http.put<{
-      ok: boolean;
-      version: number;
-      warnings: { opUid: number; opName: string; plan: number; net: number; diff: number }[];
-    }>(`${this.base}/production-map`, body);
-  }
-  /** ИИ-раскладка: облака сырья по категориям и компактные этапы. */
-  aiLayoutMap$(body: unknown, ai = true): Observable<{
-    nodes: { uid: number; x: number; y: number }[];
-    ops: { uid: number; x: number; y: number }[];
-    summary: string;
-    ai: boolean;
-  }> {
-    return this.http.post<{
-      nodes: { uid: number; x: number; y: number }[];
-      ops: { uid: number; x: number; y: number }[];
-      summary: string;
-      ai: boolean;
-    }>(`${this.base}/production-map/ai-layout`, { ...(body as object), ai });
-  }
-
-  /** Выпуск партии по операции: списание сырья по составу с потерями. */
-  produceMapBatch$(opId: number, qty?: number): Observable<M.MapProduceResult> {
-    return this.http.post<M.MapProduceResult>(`${this.base}/production-map/ops/${opId}/produce`, { qty: qty ?? null });
-  }
-  /** Отгрузка готового: списание сырья «в обратную сторону». */
-  shipMapOutput$(nodeId: number, qty?: number): Observable<M.MapShipResult> {
-    return this.http.post<M.MapShipResult>(`${this.base}/production-map/nodes/${nodeId}/ship`, { qty: qty ?? null });
-  }
-  reverseMapBatch$(batchId: number): Observable<{ ok: boolean }> {
-    return this.http.post<{ ok: boolean }>(`${this.base}/production-map/batches/${batchId}/reverse`, {});
-  }
-
   // ---- dashboard ----
   /** Панель и список сроков годности (expiryLimit — сколько строк nearExpiry вернуть). */
   dashboard$(params: Record<string, string> = {}): Observable<M.Dashboard> {
@@ -369,6 +327,12 @@ export class ApiService {
   saveLaborSettings$(body: M.LaborSettings): Observable<M.LaborSettings> {
     return this.http.put<M.LaborSettings>(`${this.base}/settings/labor`, body);
   }
+  overheadSettings$(): Observable<M.OverheadSettings> {
+    return this.http.get<M.OverheadSettings>(`${this.base}/settings/overheads`);
+  }
+  saveOverheadSettings$(body: M.OverheadSettings): Observable<M.OverheadSettings> {
+    return this.http.put<M.OverheadSettings>(`${this.base}/settings/overheads`, body);
+  }
 
   /** Уведомления офиса и история изменений Google-таблицы. */
   notifications$(): Observable<M.NotificationsResponse> {
@@ -417,6 +381,12 @@ export class ApiService {
   }
 
   /** Сводная статистика: итоги, сравнение с прошлым периодом и все разрезы. */
+  /** Экономика производства: выручка − сырьё − труд − накладные расходы. */
+  economicsReport$(from: string, to: string): Observable<M.EconomicsReport> {
+    const hp = new HttpParams().set('from', from).set('to', to);
+    return this.http.get<M.EconomicsReport>(`${this.base}/reports/economics`, { params: hp });
+  }
+
   statisticsReport$(params: {
     from: string;
     to: string;

@@ -212,7 +212,8 @@ export async function orderReport(
   /** true — отдавать себестоимость строк (только офисный отчёт, для маржи). */
   includeCost = false
 ): Promise<{ documents: ReportDoc[] }> {
-  // Номера документов — как раньше; фиксацию делает планировщик в 23:59 дня доставки.
+  // До выписки номера выстраиваются в порядке печати; после выписки заморожены
+  // снапшотом order_documents (его делает планировщик в 23:59 дня доставки).
   await ensureDeliveryDocNumbers(deliveryDate);
   const supplier = reportSupplier(await productionSettings());
   const issued = await loadIssuedDocuments(deliveryDate, storeId);

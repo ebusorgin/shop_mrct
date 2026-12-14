@@ -1279,89 +1279,7 @@ export interface DeliveryWriteoffResult {
   orders: number;
 }
 
-// ================= ЕДИНАЯ КАРТА ПРОИЗВОДСТВА =================
-// Один глобальный граф: сырьё -> операции -> состояния -> блюда.
-// Количество входа задаётся на связи (MapInput.qty), а не на узле.
 
-export type MapNodeKind = 'product' | 'state' | 'output';
-
-export interface MapPackaging {
-  id: number;
-  name: string;
-  qtyBase: number;
-  minOrder: number;
-  isDefault: boolean;
-  price: number;
-  priceBasis: 'unit' | 'portion' | 'piece';
-  cost: number;
-  available: boolean;
-  /** Тара со склада: несколько позиций категории «упаковка» без повторов. */
-  tareProductIds: number[];
-}
-
-export interface MapNode {
-  id: number;
-  kind: MapNodeKind;
-  refId: number | null;
-  name: string;
-  nameEn: string;
-  nameSr: string;
-  catalogId: number | null;
-  unitId: number;
-  unitCode: string;
-  x: number;
-  y: number;
-  portionQty: number;
-  price: number;
-  note: string;
-  packagings: MapPackaging[];
-}
-
-export interface MapInput {
-  nodeId: number;
-  qty: number;
-  inMass: boolean;
-  /** Потери на связи, % (уварка, очистки). */
-  lossPct: number | null;
-}
-
-export interface MapOp {
-  id: number;
-  name: string;
-  yieldPct: number | null;
-  /** Планируемый выход операции (сколько нужно получить). Выход = сумма ингредиентов. */
-  planQty: number | null;
-  /** Единица партии (г/мл). */
-  planUnitId: number | null;
-  laborHours: number;
-  outputNodeId: number;
-  note: string;
-  x: number;
-  y: number;
-  inputs: MapInput[];
-}
-
-export interface ProductionMap {
-  nodes: MapNode[];
-  ops: MapOp[];
-  /** Версия карты для защиты от одновременного редактирования. */
-  version: number;
-}
-
-/** Результат выпуска партии по операции карты. */
-export interface MapProduceResult {
-  batchId: number;
-  qty: number;
-  unitId: number;
-  costTotal: number;
-  items: { productId: number; name: string; unitCode: string; qty: number; unitCost: number; cost: number }[];
-}
-
-/** Результат списания при отгрузке. */
-export interface MapShipResult {
-  qty: number;
-  items: { productId: number; qty: number }[];
-}
 
 /** Наклейка/этикетка для печати из раздела «Настройки». */
 export interface LabelItem {
@@ -1807,6 +1725,70 @@ export interface ChartsReport {
 /** Средняя зарплата при 40-часовой неделе — база стоимости человеко-часа. */
 export interface LaborSettings {
   monthlySalary: number;
+}
+
+/** Постоянные месячные расходы производства (разносятся по дням периода). */
+export interface OverheadSettings {
+  rentMonthly: number;
+  electricityMonthly: number;
+  taxesMonthly: number;
+  salaryOtherMonthly: number;
+  otherMonthly: number;
+}
+
+export interface EconomicsCategory {
+  key: 'rent' | 'electricity' | 'taxes' | 'salaryOther' | 'other';
+  label: string;
+  monthly: number;
+  total: number;
+}
+
+export interface EconomicsMonth {
+  /** YYYY-MM. */
+  key: string;
+  days: number;
+  revenue: number;
+  materials: number;
+  labor: number;
+  laborHours: number;
+  overhead: number;
+  /** Выручка − сырьё − труд. */
+  contribution: number;
+  fullCost: number;
+  available: number;
+  marginPct: number | null;
+  weightKg: number;
+}
+
+export interface EconomicsReport {
+  from: string;
+  to: string;
+  salary: number;
+  hourlyRate: number;
+  overheads: {
+    monthlyTotal: number;
+    categories: EconomicsCategory[];
+  };
+  totals: {
+    revenue: number;
+    materials: number;
+    labor: number;
+    laborHours: number;
+    overhead: number;
+    contribution: number;
+    fullCost: number;
+    available: number;
+    marginPct: number | null;
+    weightKg: number;
+    orders: number;
+    perKg: { fullCost: number; overhead: number; available: number; labor: number } | null;
+  };
+  months: EconomicsMonth[];
+  coverage: {
+    missingRevenue: number;
+    laborPositions: number;
+    laborWithHours: number;
+  };
 }
 
 export interface LaborMonth {

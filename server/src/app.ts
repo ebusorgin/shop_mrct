@@ -1,5 +1,7 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
 import * as fs from 'fs';
 import * as path from 'path';
 import { errHandler, wrap } from './http';
@@ -11,7 +13,6 @@ import { packagesRouter } from './routes/packages';
 import { waybillsRouter } from './routes/waybills';
 import { importRouter } from './routes/import';
 import { importJobsRouter } from './routes/import-jobs';
-import { productionMapRouter } from './routes/production-map';
 import { recipesRouter } from './routes/recipes';
 import { dashboardRouter } from './routes/dashboard';
 import { pointsRouter } from './routes/points';
@@ -30,21 +31,55 @@ import { qoderRouter } from './routes/qoder';
 import { requireAdmin, requireAuth, requireOffice } from './services/auth';
 import { qoderCliVersion } from './services/qoder-cli';
 import { currencySettings } from './services/settings';
+import { requestLogger } from './services/logger';
+
+// Дорогие ручки (платный ИИ и разбор накладных): лимит по IP, в том числе до входа,
+// чтобы запросы без сессии не жгли память и трафик.
+const importLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов к импорту. Повторите через несколько минут.' },
+});
+const aiLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов к ИИ. Повторите через несколько минут.' },
+});
 
 export function createApp(): express.Express {
   const app = express();
+  if (config.trustProxy !== false) app.set('trust proxy', config.trustProxy);
+  // id запроса и одна строка лога на каждый ответ (включая 401/429)
+  app.use(requestLogger);
+  // CSP пока не включаем: Angular-сборка и inline-стили настраиваются отдельно.
+  app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
   app.use(cors());
-  // импорт файлов: пакет base64-фото накладной (до ~24 МБ байт + ~33% на base64) — свой парсер до общего лимита
-  app.use('/api/import', express.json({ limit: '80mb' }));
-  // фото тары приходит base64 из настроек — свой лимит до общего парсера
-  app.use('/api/packages', express.json({ limit: '8mb' }));
+
+  app.use('/api/import', importLimiter);
+  app.use('/api/ai', aiLimiter);
+
+  // Большие тела (накладные и фото тары): сначала проверяем сессию, потом читаем тело.
+  // Иначе 80 МБ JSON парсились бы до авторизации.
+  app.use('/api/import', requireAuth, express.json({ limit: '80mb' }));
+  app.use('/api/packages', requireAuth, express.json({ limit: '8mb' }));
+  // Остальные запросы — обычный лимит тела.
   app.use(express.json({ limit: '1mb' }));
 
-  // версия qodercli видна снаружи: регрессии CLI ломают чтение фото в «Умном приходе»
+  // /api/health — для watchdog деплоя: строго 200 и сразу, без запуска qodercli
+  // (раньше spawn мог ждать до 10 с и «подвешивать» проверку готовности).
   app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'mixmarkt-crm' });
+  });
+  // версия qodercli видна снаружи: регрессии CLI ломают чтение фото в «Умном приходе».
+  // Отдельная ручка и кэш 60 с: ожидание ответа CLI не блокирует проверку живости.
+  app.get('/api/health/cli', (_req, res) => {
     void qoderCliVersion()
-      .then((cli) => res.json({ ok: true, service: 'mixmarkt-crm', cli }))
-      .catch(() => res.json({ ok: true, service: 'mixmarkt-crm', cli: null }));
+      .then((cli) => res.json({ ok: true, cli }))
+      .catch(() => res.json({ ok: true, cli: null }));
   });
   // вход/выход и управление пользователями — свои проверки внутри роутера
   app.use('/api/auth', authRouter);
@@ -66,8 +101,6 @@ export function createApp(): express.Express {
   app.use('/api/import', requireOffice, importRouter);
   // фоновая очередь «Умного прихода»: /api/import/jobs/*
   app.use('/api/import', requireOffice, importJobsRouter);
-  // единая карта производства: общий граф сырьё -> операции -> рецептуры
-  app.use('/api/production-map', requireOffice, productionMapRouter);
   // рецептуры новой модели: products + product_nodes + product_skus (только чтение)
   app.use('/api/recipes', requireOffice, recipesRouter);
   app.use('/api/dashboard', requireOffice, dashboardRouter);

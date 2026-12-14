@@ -589,11 +589,23 @@ export async function setSheetRowLink(
   return { id: packagingId, name: packagingLabel(cardName, packagingWeight(qtyBase, unitCode)), rowName };
 }
 
+/** Итог синка: что сохранено и какие дни разошлись с прошлым состоянием. */
+export interface SheetSyncResult {
+  sheet: GoogleSheet;
+  /** Число изменённых ячеек и листов; 0 — таблица не менялась. */
+  changed: number;
+  /**
+   * Даты доставки изменённых листов — по ним автоопрос раскладывает историю в заказы.
+   * null — изменений больше лимита диффа и список дат неполный: нужен полный импорт.
+   */
+  changedDates: string[] | null;
+}
+
 /**
  * «Синхронизировать»: скачать таблицу заново, сопоставить позиции и заменить сохранённые листы.
  * В базе храним только автоподбор — ручные связи применяются поверх при каждом чтении.
  */
-export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet> {
+export async function syncGoogleSheet(actor?: Actor | null): Promise<SheetSyncResult> {
   const sheet = await fetchGoogleSheet();
   const matchers = await loadMatchers();
   for (const tab of sheet.tabs) tab.links = autoLinks(tab.rows, matchers);
@@ -609,6 +621,12 @@ export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet
     sheet.tabs.map((t) => ({ name: t.name, rows: t.rows, width: t.width, links: t.links })),
     stores
   );
+  // Даты для автоимпорта истории: только реально изменённые листы. Дифф хранит
+  // изменения с лимитом — если он срезан, даты неполные и нужен полный импорт.
+  const changedDates =
+    diff.total > diff.changes.length
+      ? null
+      : [...new Set(diff.changes.map((c) => c.deliveryDate).filter((d): d is string => !!d))];
 
   await sheetsTx(async (client) => {
     await client.query(
@@ -670,5 +688,5 @@ export async function syncGoogleSheet(actor?: Actor | null): Promise<GoogleSheet
     void sendPushToOffice({ id: notificationId ?? undefined, title, body, url: '/sheet-changes', kind: 'sheet' })
       .catch((e) => console.error('[push] рассылка:', e instanceof Error ? e.message : e));
   }
-  return sheet;
+  return { sheet, changed: diff.total, changedDates };
 }

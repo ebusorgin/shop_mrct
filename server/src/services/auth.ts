@@ -71,15 +71,18 @@ function readCookie(req: Request, name: string): string | null {
   return null;
 }
 
-const cookieSecure = (process.env.COOKIE_SECURE ?? 'false') === 'true' ? '; Secure' : '';
-const cookieAttrs = `Path=/; HttpOnly; SameSite=Lax; Max-Age=${config.sessionDays * 24 * 60 * 60}${cookieSecure}`;
+/** Атрибуты cookie; Secure ставим по фактическому HTTPS, если не задано жёстко. */
+function sessionCookieAttrs(res: Response, maxAge = config.sessionDays * 24 * 60 * 60): string {
+  const secure = config.cookieSecure === true || (config.cookieSecure === 'auto' && res.req?.secure === true);
+  return `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+}
 
 export function setSessionCookie(res: Response, token: string): void {
-  res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${cookieAttrs}`);
+  res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${sessionCookieAttrs(res)}`);
 }
 
 export function clearSessionCookie(res: Response): void {
-  res.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure}`);
+  res.append('Set-Cookie', `${SESSION_COOKIE}=; ${sessionCookieAttrs(res, 0)}`);
 }
 
 // ---------- сессии ----------
@@ -145,6 +148,8 @@ export async function purgeExpiredSessions(): Promise<void> {
 // ---------- middleware ----------
 
 export const requireAuth: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
+  // Ранние парсеры больших тел проверяют сессию первыми — повторно не читаем её из БД.
+  if (req.user) return next();
   readSession(req)
     .then((s) => {
       if (!s) {

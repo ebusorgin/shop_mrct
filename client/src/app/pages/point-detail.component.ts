@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
-import { PointCard, StoreStats } from '../core/models';
+import { PointCard, StatisticsReport, StoreStats } from '../core/models';
 import { fmtMoney, fmtQty, httpErr } from '../core/format';
 import { PointFormComponent } from '../shared/point-form.component';
 
@@ -20,13 +20,29 @@ function monthLabel(month: string): string {
   return `${mon}.${year.slice(2)}`;
 }
 
+/** Период статистики магазина: последние N дней, включая сегодня. */
+type StatPeriod = '30' | '90' | '365';
+const STAT_PERIODS = [
+  { key: '30', label: '30 дней' },
+  { key: '90', label: '90 дней' },
+  { key: '365', label: '12 месяцев' },
+] as const;
+
+function statRange(period: StatPeriod): { from: string; to: string } {
+  const days = period === '30' ? 30 : period === '90' ? 90 : 365;
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - (days - 1));
+  const iso = (d: Date): string =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { from: iso(from), to: iso(to) };
+}
+
 type TrendProduct = StoreStats['productTrends'][number];
 type TrendPoint = TrendProduct['points'][number];
 
 const TREND_COLORS = ['#1f91d9', '#e11b22', '#1a8a4a', '#b8860b', '#7c3aed', '#0a3550'];
 const TREND_DAY_MS = 86_400_000;
-const TREND_COMPOUND_DAILY = Math.pow(1.24, 1 / 365) - 1;
-const TREND_FORECAST_DAYS = 30;
 const TREND_VELOCITY_DAYS = 28;
 const TREND_MAX_SERIES = 6;
 
@@ -38,17 +54,11 @@ function isoFromTrendDay(day: number): string {
   return new Date(day * TREND_DAY_MS).toISOString().slice(0, 10);
 }
 
-interface TrendChartPoint {
-  day: number;
-  value: number;
-}
-
 interface TrendChartSeries {
   name: string;
   color: string;
   actualPath: string;
-  forecastPath: string;
-  metrics: { lastValue: number; forecastEnd: number; accel: number | null };
+  metrics: { lastValue: number; accel: number | null };
 }
 
 interface TrendChartModel {
@@ -61,8 +71,6 @@ interface TrendChartModel {
   plotW: number;
   plotH: number;
   maxActualDay: number;
-  horizonDay: number;
-  forecastX: number;
   grid: { frac: number; y: number; label: string }[];
   xLabels: { day: number; x: number; label: string }[];
   series: TrendChartSeries[];
@@ -85,7 +93,7 @@ interface TrendChartModel {
     }
 
     @if (point(); as p) {
-      <div class="bar">
+      <div class="head">
         <a class="back" routerLink="/points" title="Все магазины">←</a>
         <h1 class="page-title" style="margin:0">{{ p.name }}</h1>
         <span class="pill blue">{{ p.code }}</span>
@@ -103,7 +111,99 @@ interface TrendChartModel {
       @if (msg()) { <div class="ok-msg">{{ msg() }}</div> }
       @if (err()) { <div class="err">{{ err() }}</div> }
 
+      <div class="panel stat-panel">
+        <div class="stat-head">
+          <h3>Статистика магазина</h3>
+          <div class="stat-chips">
+            @for (p of statPeriods; track p.key) {
+              <button type="button" class="chip" [class.on]="period() === p.key" (click)="setPeriod(p.key)">
+                {{ p.label }}
+              </button>
+            }
+          </div>
+        </div>
+
+        @if (statErr()) { <div class="err">{{ statErr() }}</div> }
+
+        @if (stat(); as r) {
+          <div class="stat-range muted small">
+            {{ day(r.from) }} — {{ day(r.to) }} · сравнение с {{ day(r.previous.from) }} — {{ day(r.previous.to) }}
+          </div>
+
+          <div class="stat-kpis">
+            <div class="kpi">
+              <div class="v">{{ fmtMoney(r.totals.revenue) }}</div>
+              <div class="l">выручка без PDV</div>
+              <div class="k-sub">
+                <span class="badge" [class.green]="(revenueDelta() ?? 0) > 0" [class.red]="(revenueDelta() ?? 0) < 0" [class.gray]="revenueDelta() === null">
+                  {{ deltaText(revenueDelta()) }}
+                </span>
+                к прошлому периоду
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="v">{{ r.totals.profit == null ? '—' : fmtMoney(r.totals.profit) }}</div>
+              <div class="l">прибыль</div>
+              <div class="k-sub">
+                наценка {{ r.totals.markupPct == null ? '—' : r.totals.markupPct.toFixed(1) + '%' }} ·
+                <span class="badge" [class.green]="(profitDelta() ?? 0) > 0" [class.red]="(profitDelta() ?? 0) < 0" [class.gray]="profitDelta() === null">
+                  {{ deltaText(profitDelta()) }}
+                </span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="v">{{ r.totals.orders }}</div>
+              <div class="l">заказов</div>
+              <div class="k-sub">
+                средний чек {{ fmtMoney(avgCheck()) }} ·
+                <span class="badge" [class.green]="(ordersDelta() ?? 0) > 0" [class.red]="(ordersDelta() ?? 0) < 0" [class.gray]="ordersDelta() === null">
+                  {{ deltaText(ordersDelta()) }}
+                </span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="v">{{ fmtQty(r.totals.weightKg * 1000, 'г') }}</div>
+              <div class="l">вес отгрузки</div>
+              <div class="k-sub">{{ fmtQty(weightPerOrder() * 1000, 'г') }} на заказ · {{ r.totals.packages }} упак.</div>
+            </div>
+            <div class="kpi">
+              <div class="v">{{ fmtMoney(revenuePerKg()) }}</div>
+              <div class="l">выручка за кг</div>
+              <div class="k-sub">себестоимость {{ costShare() == null ? '—' : costShare()!.toFixed(1) + '%' }} выручки</div>
+            </div>
+            <div class="kpi">
+              <div class="v">{{ r.totals.positions }}</div>
+              <div class="l">позиций в отгрузках</div>
+              <div class="k-sub">с себестоимостью: {{ r.totals.costedRevenue ? fmtMoney(r.totals.costedRevenue) : '—' }}</div>
+            </div>
+          </div>
+
+          @if (topCatalogs().length) {
+            <div class="stat-cats">
+              <div class="muted small">Структура выручки по каталогам</div>
+              @for (c of topCatalogs(); track c.key) {
+                <div class="cat-row">
+                  <span class="cat-name">{{ c.icon }} {{ c.name }}</span>
+                  <span class="cat-bar"><i [style.width.%]="catWidth(c)"></i></span>
+                  <span class="cat-val">{{ fmtMoney(c.revenue) }} · {{ c.sharePct.toFixed(1) }}%</span>
+                </div>
+              }
+            </div>
+          }
+
+          @if (r.totals.missingRevenue > 0) {
+            <div class="stat-warn">
+              Без себестоимости: {{ fmtMoney(r.totals.missingRevenue) }}
+              ({{ r.totals.missingPositions }} поз.) — прибыль и наценка посчитаны без них.
+            </div>
+          }
+        } @else if (!statErr()) {
+          <div class="muted small">Загрузка статистики…</div>
+        }
+      </div>
+
       @if (stats(); as s) {
+        <div class="muted small cap">Сводка за всё время</div>
         <div class="kpis">
           <div class="kpi">
             <div class="v">{{ s.orders.total }}</div>
@@ -165,8 +265,8 @@ interface TrendChartModel {
               <div class="chart">
                 @for (m of s.monthly; track m.month) {
                   <div class="col" [title]="month(m.month) + ': заказов ' + m.orders + ', ' + fmtMoney(m.net)">
-                    <div class="bar-area">
-                      <div class="bar" [class.zero]="!m.net" [style.height.%]="barHeight(m.net)"></div>
+                    <div class="chart-area">
+                      <div class="chart-bar" [class.zero]="!m.net" [style.height.%]="barHeight(m.net)"></div>
                     </div>
                     <div class="mon">{{ month(m.month) }}</div>
                   </div>
@@ -224,10 +324,18 @@ interface TrendChartModel {
         </div>
 
         <div class="panel">
-          <h3>Динамика по позициям <small class="muted">· выбор до 6, наложение, ускорение, прогноз 30 дн.</small></h3>
+          <h3>Динамика по позициям <small class="muted">· выбор до 6, наложение, ускорение</small></h3>
           @if (s.productTrends.length) {
             <div class="trend-controls">
               <input class="trend-search" [value]="trendSearch()" (input)="onTrendSearch($event)" placeholder="Поиск товара…">
+              <div class="trend-sort">
+                <button type="button" class="chip" [class.on]="trendSort() === 'sum'" (click)="trendSort.set('sum')">
+                  Сумма ↓
+                </button>
+                <button type="button" class="chip" [class.on]="trendSort() === 'name'" (click)="trendSort.set('name')">
+                  Название
+                </button>
+              </div>
               <span class="muted small">выбрано {{ selectedTrends().length }}/{{ maxTrends }}</span>
             </div>
 
@@ -246,6 +354,7 @@ interface TrendChartModel {
                 <label class="trend-pick" [class.on]="isTrendSelected(p.name)">
                   <input type="checkbox" [checked]="isTrendSelected(p.name)" (change)="toggleTrend(p.name)" [disabled]="!isTrendSelected(p.name) && selectedTrends().length >= maxTrends">
                   <span>{{ p.name }}</span>
+                  <span class="muted small">{{ fmtMoney(p.totalNet) }}</span>
                 </label>
               }
             </div>
@@ -256,14 +365,11 @@ interface TrendChartModel {
                   <line [attr.x1]="tm.padL" [attr.x2]="tm.plotW + tm.padL" [attr.y1]="g.y" [attr.y2]="g.y" stroke="#e3ecf5" stroke-width="1" />
                   <text [attr.x]="tm.padL - 6" [attr.y]="g.y + 3" text-anchor="end" class="axis">{{ g.label }}</text>
                 }
-                <line [attr.x1]="tm.forecastX" [attr.x2]="tm.forecastX" [attr.y1]="tm.padT" [attr.y2]="tm.plotH + tm.padT" stroke="#9fb3c8" stroke-width="1" stroke-dasharray="4 4" />
-                <text [attr.x]="tm.forecastX" [attr.y]="tm.padT - 4" text-anchor="middle" class="axis">прогноз</text>
                 @for (s of tm.series; track s.name) {
                   <path [attr.d]="s.actualPath" fill="none" [attr.stroke]="s.color" stroke-width="2" vector-effect="non-scaling-stroke" />
-                  <path [attr.d]="s.forecastPath" fill="none" [attr.stroke]="s.color" stroke-width="2" stroke-dasharray="6 4" opacity="0.8" vector-effect="non-scaling-stroke" />
                 }
                 @for (xl of tm.xLabels; track xl.day) {
-                  <text [attr.x]="xl.x" [attr.y]="tm.height - tm.padB + 18" text-anchor="middle" class="axis">{{ xl.label }}</text>
+                  <text [attr.x]="xl.x" [attr.y]="tm.height - tm.padB + 18" [attr.text-anchor]="xl.x > tm.width - 30 ? 'end' : xl.x < 30 ? 'start' : 'middle'" class="axis">{{ xl.label }}</text>
                 }
               </svg>
 
@@ -276,7 +382,6 @@ interface TrendChartModel {
                     <span class="pill" [class.green]="s.metrics.accel !== null && s.metrics.accel > 0" [class.red]="s.metrics.accel !== null && s.metrics.accel < 0" [class.gray]="s.metrics.accel === null">
                       {{ accelText(s.metrics.accel) }}
                     </span>
-                    <span class="muted small">→ {{ fmtMoney(s.metrics.forecastEnd) }}</span>
                   </div>
                 }
               </div>
@@ -339,7 +444,7 @@ interface TrendChartModel {
   `,
   styles: [
     `
-    .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
     .back {
       display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
       border-radius: 8px; border: 1px solid var(--border); background: #fff; color: var(--text);
@@ -347,6 +452,30 @@ interface TrendChartModel {
     }
     .back:hover { background: #f2f5fa; border-color: #c3d5e6; }
     .kpis { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+    .stat-panel { margin-bottom: 14px; }
+    .stat-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .stat-head h3 { margin: 0; }
+    .stat-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+    }
+    .chip.on { border-color: var(--brand-blue); background: var(--accent-soft); font-weight: 600; }
+    .stat-range { margin: 8px 0 10px; }
+    .stat-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
+    .stat-kpis .kpi { margin: 0; }
+    .stat-kpis .kpi .v { font-size: 20px; white-space: nowrap; }
+    .stat-cats { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+    .cat-row { display: grid; grid-template-columns: 220px 1fr auto; gap: 10px; align-items: center; font-size: 12.5px; }
+    .cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cat-bar { height: 8px; border-radius: 999px; background: #e3ecf5; overflow: hidden; }
+    .cat-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--brand-blue), var(--brand-blue-dark)); }
+    .cat-val { color: var(--muted); white-space: nowrap; }
+    .stat-warn {
+      margin-top: 10px; padding: 8px 10px; border: 1px solid #ecd9a6;
+      background: #fffaf0; border-radius: 8px; font-size: 12px; color: #7a5a00;
+    }
+    .cap { margin: 4px 0 6px; }
     .kpi .k-sub { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
     .profile { display: flex; flex-direction: column; gap: 6px; }
     .pf { display: flex; gap: 10px; font-size: 13px; }
@@ -356,13 +485,13 @@ interface TrendChartModel {
     .small { font-size: 12px; }
     .chart { display: flex; align-items: stretch; gap: 6px; height: 170px; padding-top: 6px; }
     .col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-    .bar-area { flex: 1; display: flex; align-items: flex-end; }
-    .bar {
+    .chart-area { flex: 1; display: flex; align-items: flex-end; }
+    .chart-bar {
       width: 100%; min-height: 2px; border-radius: 4px 4px 0 0;
       background: linear-gradient(180deg, var(--brand-blue) 0%, var(--brand-blue-dark) 100%);
     }
-    .bar.zero { background: #dfe7f0; }
-    .col:hover .bar { filter: brightness(1.08); }
+    .chart-bar.zero { background: #dfe7f0; }
+    .col:hover .chart-bar { filter: brightness(1.08); }
     .mon { text-align: center; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
     .tbl td .small { margin-top: 2px; }
     .score { display: flex; align-items: center; gap: 8px; }
@@ -371,6 +500,8 @@ interface TrendChartModel {
     .score b { font-variant-numeric: tabular-nums; }
     .top-note { margin-top: 8px; }
     .trend-controls { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .trend-sort { display: flex; gap: 6px; }
+    .trend-sort .chip { padding: 4px 10px; }
     .trend-search { min-width: 220px; max-width: 320px; }
     .trend-selected { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
     .trend-chip {
@@ -396,6 +527,8 @@ interface TrendChartModel {
     @media (max-width: 720px) {
       .grid2 { grid-template-columns: 1fr; }
       .pf .k { min-width: 88px; }
+      .cat-row { grid-template-columns: 1fr; gap: 3px; }
+      .cat-val { justify-self: start; }
     }
     `,
   ],
@@ -413,6 +546,45 @@ export class PointDetailComponent implements OnInit {
   err = signal('');
   msg = signal('');
 
+  readonly statPeriods = STAT_PERIODS;
+  period = signal<StatPeriod>('90');
+  stat = signal<StatisticsReport | null>(null);
+  statErr = signal('');
+  statLoading = signal(false);
+  private statSeq = 0;
+
+  readonly revenueDelta = computed(() =>
+    this.deltaPct(this.stat()?.totals.revenue ?? null, this.stat()?.previous.totals.revenue ?? null)
+  );
+  readonly profitDelta = computed(() =>
+    this.deltaPct(this.stat()?.totals.profit ?? null, this.stat()?.previous.totals.profit ?? null)
+  );
+  readonly ordersDelta = computed(() =>
+    this.deltaPct(this.stat()?.totals.orders ?? null, this.stat()?.previous.totals.orders ?? null)
+  );
+  readonly avgCheck = computed(() => {
+    const t = this.stat()?.totals;
+    return t && t.orders > 0 ? t.revenue / t.orders : 0;
+  });
+  readonly weightPerOrder = computed(() => {
+    const t = this.stat()?.totals;
+    return t && t.orders > 0 ? t.weightKg / t.orders : 0;
+  });
+  readonly revenuePerKg = computed(() => {
+    const t = this.stat()?.totals;
+    return t && t.weightKg > 0 ? t.revenue / t.weightKg : 0;
+  });
+  readonly costShare = computed(() => {
+    const t = this.stat()?.totals;
+    return t && t.revenue > 0 ? (t.cost / t.revenue) * 100 : null;
+  });
+  readonly topCatalogs = computed(() =>
+    [...(this.stat()?.catalogs ?? [])].sort((a, b) => b.revenue - a.revenue).slice(0, 5)
+  );
+  private readonly maxCatalogRevenue = computed(() =>
+    Math.max(1, ...this.topCatalogs().map((c) => c.revenue))
+  );
+
   readonly fmtMoney = fmtMoney;
   readonly fmtQty = fmtQty;
   readonly day = dateLabel;
@@ -425,16 +597,20 @@ export class PointDetailComponent implements OnInit {
 
   readonly maxTrends = TREND_MAX_SERIES;
   trendSearch = signal('');
+  trendSort = signal<'sum' | 'name'>('sum');
   selectedTrends = signal<string[]>([]);
   private trendsSeeded = false;
 
   readonly trendProducts = computed(() => this.stats()?.productTrends ?? []);
   readonly trendFiltered = computed(() => {
     const q = this.trendSearch().trim().toLowerCase();
-    const list = this.trendProducts();
-    if (!q) return list;
-    return list.filter(
-      (p) => p.name.toLowerCase().includes(q) || (p.nameSr ?? '').toLowerCase().includes(q)
+    const list = this.trendProducts().filter(
+      (p) => !q || p.name.toLowerCase().includes(q) || (p.nameSr ?? '').toLowerCase().includes(q)
+    );
+    return [...list].sort((a, b) =>
+      this.trendSort() === 'name'
+        ? a.name.localeCompare(b.name, 'ru')
+        : b.totalNet - a.totalNet || a.name.localeCompare(b.name, 'ru')
     );
   });
   readonly selectedTrendProducts = computed(() => {
@@ -505,7 +681,13 @@ export class PointDetailComponent implements OnInit {
   private ensureTrendSelection(stats: StoreStats): void {
     if (this.trendsSeeded) return;
     this.trendsSeeded = true;
-    this.selectedTrends.set(stats.productTrends.slice(0, 3).map((p) => p.name));
+    // По умолчанию показываем три позиции с максимальной суммой за период.
+    this.selectedTrends.set(
+      [...stats.productTrends]
+        .sort((a, b) => b.totalNet - a.totalNet)
+        .slice(0, 3)
+        .map((p) => p.name)
+    );
   }
 
   private buildTrendModel(): TrendChartModel | null {
@@ -536,48 +718,16 @@ export class PointDetailComponent implements OnInit {
         .reduce((sum, pt) => sum + pt.net, 0);
       const recentAvg = recentNet / TREND_VELOCITY_DAYS;
       const prevAvg = prevNet / TREND_VELOCITY_DAYS;
-      const spanDays = Math.max(1, lastDay - firstDay);
-      const velocity = recentAvg > 0 ? recentAvg : product.totalNet / spanDays;
       const accel = prevAvg > 0 ? (recentAvg - prevAvg) / prevAvg : recentAvg > 0 ? 1 : null;
 
-      return {
-        product,
-        color: this.trendColor(index),
-        pts,
-        firstDay,
-        lastDay,
-        lastValue,
-        velocity,
-        accel,
-        forecastPts: [] as TrendChartPoint[],
-        forecastEnd: 0,
-      };
+      return { product, color: this.trendColor(index), pts, firstDay, lastDay, lastValue, accel };
     });
 
     const maxActualDay = Math.max(...prepared.map((p) => p.lastDay));
-    const horizonDay = maxActualDay + TREND_FORECAST_DAYS;
     const minDay = Math.min(...prepared.map((p) => p.firstDay));
-    const maxDay = horizonDay;
+    const maxDay = maxActualDay;
 
-    for (const p of prepared) {
-      const forecastPts: TrendChartPoint[] = [{ day: p.lastDay, value: p.lastValue }];
-      let value = p.lastValue;
-      for (let day = p.lastDay + 1; day <= horizonDay; day++) {
-        value *= 1 + TREND_COMPOUND_DAILY;
-        if (day > maxActualDay) value += p.velocity;
-        forecastPts.push({ day, value });
-      }
-      p.forecastPts = forecastPts;
-      p.forecastEnd = forecastPts[forecastPts.length - 1]?.value ?? p.lastValue;
-    }
-
-    const maxValue = Math.max(
-      1,
-      ...prepared.flatMap((p) => [
-        ...p.pts.map((pt) => pt.value),
-        ...p.forecastPts.map((pt) => pt.value),
-      ])
-    );
+    const maxValue = Math.max(1, ...prepared.flatMap((p) => p.pts.map((pt) => pt.value)));
     const x = (day: number): number =>
       padL + (maxDay > minDay ? ((day - minDay) / (maxDay - minDay)) * plotW : plotW / 2);
     const y = (value: number): number => padT + plotH - (value / maxValue) * plotH;
@@ -589,9 +739,9 @@ export class PointDetailComponent implements OnInit {
     const grid = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
       frac,
       y: padT + plotH - frac * plotH,
-      label: this.fmtMoney(maxValue * frac),
+      label: this.axisMoney(maxValue * frac),
     }));
-    const labelDays = [...new Set([minDay, Math.round((minDay + maxActualDay) / 2), maxActualDay, horizonDay])].sort(
+    const labelDays = [...new Set([minDay, Math.round((minDay + maxActualDay) / 2), maxActualDay])].sort(
       (a, b) => a - b
     );
     const xLabels = labelDays.map((day) => ({
@@ -610,27 +760,71 @@ export class PointDetailComponent implements OnInit {
       plotW,
       plotH,
       maxActualDay,
-      horizonDay,
-      forecastX: x(maxActualDay),
       grid,
       xLabels,
       series: prepared.map((p) => ({
         name: p.product.name,
         color: p.color,
         actualPath: pathFrom(p.pts),
-        forecastPath: pathFrom(p.forecastPts),
-        metrics: { lastValue: p.lastValue, forecastEnd: p.forecastEnd, accel: p.accel },
+        metrics: { lastValue: p.lastValue, accel: p.accel },
       })),
     };
   }
 
   ngOnInit(): void {
     this.load();
+    this.loadStats();
+  }
+
+  setPeriod(period: StatPeriod): void {
+    if (this.period() === period) return;
+    this.period.set(period);
+    this.loadStats();
+  }
+
+  deltaText(value: number | null): string {
+    if (value === null) return '—';
+    return `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
+  }
+
+  catWidth(row: StatisticsReport['catalogs'][number]): number {
+    return (row.revenue / this.maxCatalogRevenue()) * 100;
+  }
+
+  private deltaPct(current: number | null, previous: number | null): number | null {
+    if (current === null || previous === null || previous <= 0) return null;
+    return ((current - previous) / previous) * 100;
+  }
+
+  private loadStats(): void {
+    const seq = ++this.statSeq;
+    const { from, to } = statRange(this.period());
+    this.statLoading.set(true);
+    this.api.statisticsReport$({ from, to, storeId: this.id }).subscribe({
+      next: (report) => {
+        if (seq !== this.statSeq) return;
+        this.stat.set(report);
+        this.statErr.set('');
+        this.statLoading.set(false);
+      },
+      error: (e) => {
+        if (seq !== this.statSeq) return;
+        this.statErr.set(httpErr(e));
+        this.statLoading.set(false);
+      },
+    });
   }
 
   barHeight(net: number): number {
     const max = this.maxNet();
     return max > 0 ? Math.max((net / max) * 100, net > 0 ? 4 : 0) : 0;
+  }
+
+  /** Компактная подпись оси: длинные суммы не обрезаются слева. */
+  private axisMoney(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} млн`;
+    if (value >= 1_000) return `${Math.round(value / 1_000)} тыс.`;
+    return String(Math.round(value));
   }
 
   load(): void {

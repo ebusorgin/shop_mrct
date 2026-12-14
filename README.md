@@ -89,6 +89,46 @@ npm run autostart:remove      # убрать автозапуск
 - **Ресурсы:** сборка на VPS идёт с `nice 10` и `--max-old-space-size=1024`, на сервере 2 ГБ swap-файла;
   сборка занимает около минуты и не мешает работающему сервису (он перезапускается только на выкладке).
 
+### HTTPS и cookie сессии
+
+Прод работает через nginx (`aiternitas.ru` → `127.0.0.1:4000`), поэтому в `server/.env` на сервере
+должно быть `TRUST_PROXY=1` — тогда приложение видит реальный IP клиента и `X-Forwarded-Proto`.
+Cookie сессии получает `Secure` автоматически на HTTPS-запросах (`COOKIE_SECURE` пустой);
+`COOKIE_SECURE=true/false` принудительно переопределяет это поведение. Без TLS пароль и cookie
+идут по сети открытым текстом, поэтому HTTP следует закрывать редиректом на HTTPS.
+
+### Бэкапы
+
+Перед каждой выкладкой `apply-release.sh` уже делает защитный дамп (`/var/backups/mixmarkt/pre-deploy-*.dump`),
+но это разовые снимки «на момент деплоя». Скрипты ниже добавляют **регулярный** бэкап БД (`pg_dump -Fc`)
+и архива загрузок накладных; свои файлы старше 14 дней они удаляют по маске.
+
+- **VPS, ежедневно ~03:30** — `scripts/backup-crm.sh` + `deploy/systemd/mixmarkt-backup.{service,timer}`
+  (полный список шагов — в шапке unit-файла):
+  ```
+  sudo install -m 755 scripts/backup-crm.sh /opt/mixmarkt-crm/bin/backup-crm.sh
+  sudo install -d -m 750 -o mixmarkt -g mixmarkt /opt/mixmarkt-crm/backups
+  sudo install -m 644 deploy/systemd/mixmarkt-backup.service deploy/systemd/mixmarkt-backup.timer /etc/systemd/system/
+  sudo systemctl daemon-reload && sudo systemctl enable --now mixmarkt-backup.timer
+  sudo systemctl start mixmarkt-backup.service   # проверка вручную
+  ```
+  Результат — `/opt/mixmarkt-crm/backups/mixmarkt_crm-ГГГГММДД-ЧЧммсс.dump` и `uploads-*.tar.gz`,
+  лог `backup.log` (дублируется в `journalctl -u mixmarkt-backup.service`); параллельные запуски
+  отсекает `flock` на `/opt/mixmarkt-crm/backups/.backup.lock`.
+- **Windows (офис)** — `scripts/backup-crm.ps1`, запускать Планировщиком задач ежедневно:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File <репо>\scripts\backup-crm.ps1`.
+  По умолчанию пишет в `%LOCALAPPDATA%\mixmarkt-crm\backups`, срок хранения — `-RetentionDays 30`,
+  проверка плана без записи — `-DryRun`. `pg_dump.exe` берётся из `.devtools\pg18\pgsql\bin`, иначе
+  из `PATH`; пароль читается из `server\.env` и не выводится.
+- **Загрузки накладных в дамп БД не входят** (`server/uploads/waybills`) — их хранит отдельный
+  `uploads-*.tar.gz`; при переносе на другую машину распаковать архив в `server/uploads/` вручную.
+- **Восстановление БД** из custom-дампа:
+  ```
+  pg_restore -d mixmarkt_crm mixmarkt_crm-20261212-033000.dump
+  ```
+  На пустую БД — `createdb mixmarkt_crm && pg_restore -d mixmarkt_crm file.dump`; на живую —
+  `pg_restore --clean --if-exists -d mixmarkt_crm file.dump` (сервис лучше остановить).
+
 ## GPT через Tor (когда страна сервера не поддерживается)
 
 Из России `api.openai.com` отвечает `403 unsupported_country_region_territory`, из-за этого разбор накладных

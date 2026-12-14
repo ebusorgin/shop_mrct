@@ -1,5 +1,6 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express';
 import { logToUser } from './services/ws-log';
+import { logger } from './services/logger';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public details?: unknown) {
@@ -25,7 +26,8 @@ export function errHandler(err: unknown, req: Request, res: Response, _next: Nex
     res.status(err.status).json({ error: err.message, details: err.details });
     return;
   }
-  console.error('[api]', req.method, req.originalUrl, err);
+  // 500 — в серверный лог: id запроса связывает строку ошибки с логом запроса
+  logger.error({ err, requestId: req.id, method: req.method, url: req.originalUrl }, '[api]');
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 }
 

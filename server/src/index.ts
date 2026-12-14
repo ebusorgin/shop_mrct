@@ -10,6 +10,10 @@ import { attachQoderWs } from './services/ws-qoder';
 import { startImportQueue } from './services/import-queue';
 import { startDocumentScheduler } from './services/document-scheduler';
 import { startSheetWatcher } from './services/sheet-watcher';
+import { logger } from './services/logger';
+
+/** Сколько ждём завершения текущих запросов при остановке (PM2/systemd дают ~30 с). */
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 async function main(): Promise<void> {
   await initDb();
@@ -18,7 +22,7 @@ async function main(): Promise<void> {
   // отдельная база для Google-таблицы — вспомогательное хранилище:
   // без неё CRM работает, а вкладка «Синхронизация Excel» покажет ошибку
   await initSheetsDb().catch((e: unknown) => {
-    console.error('[sheets] отдельная база недоступна:', e instanceof Error ? e.message : e);
+    logger.error({ err: e }, '[sheets] отдельная база недоступна');
   });
   const app = createApp();
   const server = createServer(app);
@@ -28,14 +32,56 @@ async function main(): Promise<void> {
   attachQoderWs(server);
   // фоновый «Умный приход»: вернуть прерванные задания и начать разбор из очереди
   await startImportQueue().catch((e: unknown) => {
-    console.error('[import-jobs] очередь не запущена:', e instanceof Error ? e.message : e);
+    logger.error({ err: e }, '[import-jobs] очередь не запущена');
   });
   // Otpremnica фиксируется в 23:59 дня доставки (настройка: app_settings.documents.issueTime)
   startDocumentScheduler();
   // автоопрос Google-таблицы: история изменений и уведомления без ручного синка
   startSheetWatcher();
+
+  // ------- корректная остановка (PM2 stop/restart, systemctl stop) -------
+  // Идемпотентно: SIGTERM и SIGINT могут прийти подряд, повторный вызов ничего не делает.
+  let shuttingDown = false;
+  const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
+    if (shuttingDown) {
+      logger.info({ signal }, 'Остановка уже идёт — повторный сигнал проигнорирован');
+      return;
+    }
+    shuttingDown = true;
+    const started = Date.now();
+    logger.info({ signal }, 'Остановка сервера: новые подключения не принимаем');
+    // Ждём закрытия HTTP: сервер перестаёт слушать порт и доигрывает текущие ответы.
+    // Веб-сокеты и «долгие» запросы не должны держать процесс дольше таймаута.
+    const closed = new Promise<void>((resolve) => {
+      try {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      } catch {
+        resolve();
+      }
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        logger.warn('Остановка: истёк таймаут ожидания запросов, закрываем принудительно');
+        resolve();
+      }, SHUTDOWN_TIMEOUT_MS);
+      timer.unref();
+    });
+    await Promise.race([closed, timedOut]);
+    if (timer) clearTimeout(timer);
+    // Пул закрываем последним: после него новые запросы к базе уже невозможны.
+    await pool.end().catch((err: unknown) => {
+      logger.error({ err }, 'Остановка: пул БД закрылся с ошибкой');
+    });
+    logger.info({ ms: Date.now() - started }, 'Сервер остановлен');
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+
   server.listen(config.port, config.host, () => {
-    console.log(`MIX markt CRM API: http://${config.host}:${config.port}/api`);
+    logger.info(`MIX markt CRM API: http://${config.host}:${config.port}/api`);
   });
 }
 
@@ -52,7 +98,7 @@ main().catch(async (e: unknown) => {
       details.push(`  ↳ ${sub?.code ?? ''} ${sub?.message ?? ''}`.trimEnd());
     }
   }
-  console.error('Старт не удался:', details.join('\n') || err?.stack || String(e));
+  logger.error({ err }, `Старт не удался: ${details.join('\n') || err?.stack || String(e)}`);
   await pool.end().catch(() => undefined);
   process.exit(1);
 });

@@ -14,10 +14,9 @@ import { ApiError, wrap } from '../http';
 import { audit } from '../services/audit';
 import { requireStore } from '../services/auth';
 import { orderArchive } from '../services/order-archive';
-import { assignOrderDocNumber } from '../services/order-numbering';
 import { orderReport } from '../services/order-report';
 import { deliveryWindows } from '../services/order-window';
-import { packagingLabel, packagingWeight } from '../services/packagings';
+import { ensureOrderableSkus, storeOrderCatalog } from '../services/store-catalog';
 
 export const storeRouter = Router();
 
@@ -48,34 +47,7 @@ storeRouter.get(
   '/order-catalog',
   requireStore,
   wrap(async (_req, res) => {
-    const { rows } = await pool.query(`
-      select pk.id, n.id as "cardId",
-             coalesce(pk.title, n.name) as "cardName",
-             coalesce(pk.title_en, n.name_en) as "cardNameEn",
-             coalesce(pk.title_sr, n.name_sr) as "cardNameSr", n.note,
-             pk.qty_base::float8 as "qtyBase", pk.min_order as "minOrder",
-             u.code as "unitCode",
-             n.catalog_id as "catalogId", cc.name as "catalogName",
-             cc.icon as "catalogIcon", cc.color as "catalogColor"
-        from prod_packagings pk
-        join prod_nodes n on n.id = pk.node_id
-        join units u on u.id = n.unit_id
-        left join product_catalogs cc on cc.id = n.catalog_id
-       where pk.available and not pk.archived and not n.archived
-       order by cc.position nulls last, cc.name nulls last, n.name, pk.qty_base`);
-    res.json(
-      rows.map(({ cardName, cardNameEn, cardNameSr, packagingName, qtyBase, unitCode, ...rest }) => {
-        const packaging = packagingWeight(qtyBase, unitCode);
-        return {
-          ...rest,
-          qtyBase,
-          unitCode,
-          name: packagingLabel(cardName, packaging),
-          nameEn: cardNameEn ? packagingLabel(cardNameEn, packaging) : '',
-          nameSr: cardNameSr ? packagingLabel(cardNameSr, packaging) : '',
-        };
-      })
-    );
+    res.json(await storeOrderCatalog());
   })
 );
 
@@ -197,13 +169,7 @@ storeRouter.put(
     if (!target.open) throw new ApiError(409, 'Срок приёма заказа на эту дату закрыт');
 
     const ids = items.map((item) => item.packagingId);
-    const { rows: available } = await pool.query<{ id: number }>(
-      'select id from prod_packagings where available and not archived and id = any ($1::int[])',
-      [ids]
-    );
-    if (available.length !== ids.length) {
-      throw new ApiError(400, 'Часть позиций больше не доступна для заказа');
-    }
+    await ensureOrderableSkus(ids);
 
     const { rows: existing } = await pool.query(
       'select 1 from store_orders where store_id = $1 and delivery_date = $2',
@@ -221,16 +187,7 @@ storeRouter.put(
       const id = rows[0].id;
       // Повторная проверка внутри транзакции: фасовку могли снять с продажи
       // или удалить между предварительной проверкой и вставкой строк.
-      const { rows: availableInTx } = await client.query<{ id: number }>(
-        'select id from prod_packagings where available and not archived and id = any($1::int[]) for share',
-        [ids]
-      );
-      if (availableInTx.length !== ids.length) {
-        throw new ApiError(400, 'Часть позиций больше не доступна для заказа');
-      }
-      // Номер отчёта-отгрузки выдаётся один раз: обновление заказа его не меняет
-      // и не расходует номер (nextval вычисляется только для строки без doc_no).
-      await assignOrderDocNumber(client, id);
+      await ensureOrderableSkus(ids, { client, lock: true });
       await client.query('delete from store_order_items where order_id = $1', [id]);
       for (const item of items) {
         await client.query(

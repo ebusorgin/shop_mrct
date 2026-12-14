@@ -11,6 +11,7 @@ import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { auditTx, type Actor } from './audit';
 import { productionSettings } from './settings';
+import { ensureDeliveryDocNumbers } from './order-numbering';
 import { reportQuantity, type Dimension, type PriceBasis } from './order-report-units';
 
 export interface IssuedSupplier {
@@ -278,6 +279,8 @@ export async function issueDateDocuments(
     mbr: prod.mb,
     account: prod.accounts[0] ?? '',
   };
+  // К моменту выписки приём заказов закрыт: фиксируем номера в порядке печати.
+  await ensureDeliveryDocNumbers(deliveryDate);
   let created = 0;
   for (const storeId of await storesWithOrders(deliveryDate)) {
     const ok = await issueOrderDocument({ deliveryDate, storeId, supplier, vatRate: 20, actor, overrides });

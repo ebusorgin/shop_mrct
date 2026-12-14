@@ -10,6 +10,7 @@
 import { PoolClient } from 'pg';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
+import { ensureDeliveryDocNumbers } from './order-numbering';
 import { fifoPreview, writeoffFifo } from './stock';
 import { expandProductNeedTx } from './recipe-need';
 import { auditTx, type Actor } from './audit';
@@ -247,6 +248,8 @@ export async function deliveryWriteoffPreview(
 ): Promise<WriteoffPreview> {
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
+  // Заказы подписываются номерами Otpremnica — выдаём их, даже если отчёт ещё не открывали.
+  await ensureDeliveryDocNumbers(date);
   const client = await pool.connect();
   try {
     const records = await loadRecords(client, date);
@@ -286,6 +289,7 @@ export async function postDeliveryWriteoff(
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
   const at = writeoffAt(date);
+  await ensureDeliveryDocNumbers(date);
 
   return runTx(async (client) => {
     // конкурентные нажатия: блокируем существующие записи даты

@@ -55,16 +55,21 @@ export async function applyMovement(client: PoolClient, m: MoveInput): Promise<v
     throw new ApiError(409, `Недостаточно сырья на складе (продукт #${m.productId}): есть ${oldQty}, нужно ${-m.delta}`);
   }
 
-  // средневзвешенная себестоимость: обновляется только при приходе
-  let avgCost = oldCost;
-  if (m.type === 'receipt' && m.unitCost !== undefined) {
-    const cost = m.unitCost;
-    avgCost = oldQty + m.delta > 0 ? (oldQty * oldCost + m.delta * cost) / (oldQty + m.delta) : cost;
-  }
-
+  // Средневзвешенная себестоимость считается в numeric внутри БД:
+  // double в JS даёт хвосты (0.15000000000000002) и портит отчёты.
   await client.query(
-    'update stock set qty = $2, avg_cost = $3, updated_at = now() where product_id = $1',
-    [m.productId, newQty, avgCost]
+    `update stock set
+       qty = qty + $2::numeric,
+       avg_cost = case
+         when $3::text = 'receipt' and $4::numeric is not null then
+           case when qty + $2::numeric > 0
+                then round((qty * avg_cost + $2::numeric * $4::numeric) / (qty + $2::numeric), 6)
+                else round($4::numeric, 6) end
+         else avg_cost
+       end,
+       updated_at = now()
+     where product_id = $1`,
+    [m.productId, m.delta, m.type, m.unitCost ?? null]
   );
   await client.query(
     `insert into movements (product_id, type, qty, unit_cost, doc_type, doc_id, comment, user_id, user_login, lot_id, created_at)

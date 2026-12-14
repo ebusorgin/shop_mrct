@@ -7,7 +7,7 @@
           [appHint]="'Продажи считаются по сохранённым заказам магазинов за даты доставки. Цены и себестоимость — текущие из фасовок, поэтому изменение цены пересчитывает и прошлые месяцы. PDV в отчёте не начисляется — он добавляется сверху в Otpremnica.'">?</button>
   <div class="head-actions">
     <a class="btn" routerLink="/orders">Архив заказов</a>
-    @if (by() !== 'charts') {
+    @if (by() !== 'charts' && by() !== 'economics') {
       <button type="button" class="btn primary" (click)="exportCsv()" [disabled]="loading() || !canExport() || exporting()">
         @if (by() === 'monthly') {
           {{ exporting() ? 'Формируем файл…' : '⬇ Скачать Excel' }}
@@ -39,32 +39,36 @@
     <input type="date" [ngModel]="to()" (ngModelChange)="setTo($event)" aria-label="Конец периода" />
   </label>
 
-  <label class="f">
-    <span class="f-label">Магазин</span>
-    <select [ngModel]="storeId() ?? ''" (ngModelChange)="setStore($event)" aria-label="Магазин">
-      <option value="">Все магазины</option>
-      @for (s of stores(); track s.id) {
-        @if (s.active) { <option [value]="s.id">{{ s.code }} · {{ s.name }}</option> }
-      }
-    </select>
-  </label>
+  @if (by() !== 'economics') {
+    <label class="f">
+      <span class="f-label">Магазин</span>
+      <select [ngModel]="storeId() ?? ''" (ngModelChange)="setStore($event)" aria-label="Магазин">
+        <option value="">Все магазины</option>
+        @for (s of stores(); track s.id) {
+          @if (s.active) { <option [value]="s.id">{{ s.code }} · {{ s.name }}</option> }
+        }
+      </select>
+    </label>
 
-  <label class="f">
-    <span class="f-label">Каталог</span>
-    <select [ngModel]="catalogId() ?? ''" (ngModelChange)="setCatalog($event)" aria-label="Каталог">
-      <option value="">Все каталоги</option>
-      @for (c of catalogs(); track c.id) {
-        <option [value]="c.id">{{ c.icon ? c.icon + ' ' : '' }}{{ c.name }}</option>
-      }
-    </select>
-  </label>
+    <label class="f">
+      <span class="f-label">Каталог</span>
+      <select [ngModel]="catalogId() ?? ''" (ngModelChange)="setCatalog($event)" aria-label="Каталог">
+        <option value="">Все каталоги</option>
+        @for (c of catalogs(); track c.id) {
+          <option [value]="c.id">{{ c.icon ? c.icon + ' ' : '' }}{{ c.name }}</option>
+        }
+      </select>
+    </label>
+  }
 </div>
 
-<app-tab-strip [tabs]="tabs" [active]="by()" (pick)="go($event)" ariaLabel="Виды отчётов" />
+<app-tab-strip [tabs]="tabs" [active]="by()" [wrap]="true" (pick)="go($event)" ariaLabel="Виды отчётов" />
 
 @if (err()) { <div class="err" role="alert">{{ err() }}</div> }
 
-@if (by() === 'charts') {
+@if (by() === 'economics') {
+  <app-reports-economics [from]="from()" [to]="to()" />
+} @else if (by() === 'charts') {
   <app-reports-charts
     [from]="from()"
     [to]="to()"

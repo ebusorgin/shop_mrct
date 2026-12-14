@@ -18,6 +18,7 @@ import { HintDirective } from '../shared/hint.directive';
 import { TabItem, TabStripComponent } from '../shared/tab-strip.component';
 import { ReportsChartsComponent } from './reports-charts.component';
 import { SkuFixComponent } from './sku-fix.component';
+import { ReportsEconomicsComponent } from './reports-economics.component';
 
 type Preset = 'month' | 'prev' | 'quarter' | 'year' | 'custom';
 
@@ -36,8 +37,8 @@ type SortKey =
 
 const GROUPS: SalesReportGroup[] = ['items', 'stores', 'catalogs', 'months'];
 /** Вкладки раздела: четыре разреза отчёта, статистика, производство, месячная выгрузка и графики. */
-type ReportTab = SalesReportGroup | 'statistics' | 'production' | 'monthly' | 'charts';
-const TABS: ReportTab[] = [...GROUPS, 'statistics', 'production', 'monthly', 'charts'];
+type ReportTab = SalesReportGroup | 'statistics' | 'production' | 'monthly' | 'charts' | 'economics';
+const TABS: ReportTab[] = [...GROUPS, 'statistics', 'production', 'monthly', 'charts', 'economics'];
 
 const MONTHS = [
   'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -166,6 +167,7 @@ function deltaPp(current: number | null, previous: number | null): number | null
     HintDirective,
     SkuFixComponent,
     ReportsChartsComponent,
+    ReportsEconomicsComponent,
   ],
   templateUrl: './reports.component.html',
   styleUrl: './reports.component.css',
@@ -180,14 +182,15 @@ export class ReportsComponent {
   private readonly initial = monthRange();
 
   readonly tabs: TabItem[] = [
-    { id: 'items', label: 'По позициям', icon: '🥗' },
-    { id: 'stores', label: 'По магазинам', icon: '🏪' },
-    { id: 'catalogs', label: 'По каталогам', icon: '🗂️' },
-    { id: 'months', label: 'По месяцам', icon: '📅' },
+    { id: 'items', label: 'По позициям', icon: '🥗', group: 'Продажи' },
+    { id: 'stores', label: 'По магазинам', icon: '🏪', group: 'Продажи' },
+    { id: 'catalogs', label: 'По каталогам', icon: '🗂️', group: 'Продажи' },
+    { id: 'months', label: 'По месяцам', icon: '📅', group: 'Продажи' },
     { id: 'statistics', label: 'Статистика', icon: '📈' },
-    { id: 'production', label: 'Производство', icon: '🏭' },
-    { id: 'monthly', label: 'Месячная выгрузка', icon: '📋' },
-    { id: 'charts', label: 'Графики', icon: '📊' },
+    { id: 'production', label: 'Производство', icon: '🏭', group: 'Выработка' },
+    { id: 'monthly', label: 'Месячная выгрузка', icon: '📋', group: 'Выработка' },
+    { id: 'charts', label: 'Графики', icon: '📊', group: 'Аналитика' },
+    { id: 'economics', label: 'Экономика', icon: '💰', group: 'Аналитика' },
   ];
 
   readonly by = signal<ReportTab>('items');
@@ -303,6 +306,8 @@ export class ReportsComponent {
         return 'Элемент номенклатуры';
       case 'charts':
         return 'Период';
+      case 'economics':
+        return 'Период';
     }
   });
 
@@ -335,6 +340,8 @@ export class ReportsComponent {
         return 'Месячная выгрузка';
       case 'charts':
         return 'Графики: продажи, себестоимость, склад и закупки';
+      case 'economics':
+        return 'Экономика производства';
     }
   });
 
@@ -494,9 +501,10 @@ export class ReportsComponent {
   readonly shortMonth = shortMonth;
 
   /** Можно ли выгрузить текущий разрез в CSV. */
-  readonly canExport = computed(() =>
-    this.by() === 'statistics' || this.by() === 'production' ? !!this.stats() : this.rows().length > 0
-  );
+  readonly canExport = computed(() => {
+    if (this.by() === 'economics') return false;
+    return this.by() === 'statistics' || this.by() === 'production' ? !!this.stats() : this.rows().length > 0;
+  });
 
   constructor() {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((pm) => {
@@ -521,8 +529,9 @@ export class ReportsComponent {
       // Не показываем данные другого разреза, пока грузится новый.
       if (tab === 'statistics' || tab === 'production') this.data.set(null);
       else this.stats.set(null);
-      if (tab === 'charts') {
-        // У вкладок «Графики» свой запрос: там склад, закупки и списания, а не только продажи.
+      if (tab === 'charts' || tab === 'economics') {
+        // У «Графиков» и «Экономики» свои запросы: склад/закупки и накладные расходы,
+        // а не только продажи. Данные табличного отчёта здесь не нужны.
         this.data.set(null);
         this.stats.set(null);
         this.loading.set(false);
@@ -542,7 +551,7 @@ export class ReportsComponent {
   }
 
   private load(): void {
-    if (this.by() === 'charts') return;
+    if (this.by() === 'charts' || this.by() === 'economics') return;
     const from = this.from();
     const to = this.to();
     if (!from || !to) return;

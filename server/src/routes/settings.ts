@@ -24,6 +24,9 @@ import {
   laborSettings,
   normalizeLabor,
   saveLaborSettings,
+  overheadSettings,
+  normalizeOverheads,
+  saveOverheadSettings,
   normalizeDocuments,
   saveDocumentsSettings,
   sheetSettings,
@@ -256,6 +259,27 @@ settingsRouter.put('/labor', wrap(async (req, res) => {
   res.json(next);
 }));
 
+// ============ НАКЛАДНЫЕ РАСХОДЫ ============
+
+/** Постоянные месячные расходы производства: аренда, электричество, налоги, прочие зарплаты. */
+settingsRouter.get('/overheads', wrap(async (_req, res) => {
+  res.json(await overheadSettings());
+}));
+
+settingsRouter.put('/overheads', wrap(async (req, res) => {
+  const next = normalizeOverheads(req.body);
+  const before = await overheadSettings();
+  await saveOverheadSettings(next, req.user);
+  await audit(req.user, {
+    action: 'update',
+    entity: 'setting',
+    entityId: 'overheads',
+    title: 'Накладные расходы производства',
+    details: { from: before, to: next },
+  });
+  res.json(next);
+}));
+
 // ============ ФИКСАЦИЯ ДОКУМЕНТОВ ============
 
 /** Время, когда Otpremnica фиксируется автоматически (по умолчанию 23:59 дня доставки). */
@@ -318,7 +342,7 @@ settingsRouter.post(
   '/google-sheet/sync',
   requireOffice,
   wrap(async (req, res) => {
-    const sheet = await syncGoogleSheet(req.user);
+    const { sheet } = await syncGoogleSheet(req.user);
     const matched = new Set<string>();
     for (const tab of sheet.tabs) {
       tab.rows.forEach((row, index) => {

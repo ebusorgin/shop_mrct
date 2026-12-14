@@ -16,6 +16,7 @@ import { chartsExportXlsx } from '../services/charts-export';
 import { chartsReport } from '../services/charts-report';
 import { laborReport } from '../services/labor-report';
 import { salesReport, statisticsReport, type SalesReportGroup } from '../services/sales-report';
+import { economicsReport } from '../services/economics-report';
 
 export const reportsRouter = Router();
 
@@ -96,6 +97,20 @@ reportsRouter.get(
         catalogId: parseId(req.query.catalogId, 'catalogId'),
       })
     );
+  })
+);
+
+/**
+ * GET /api/reports/economics?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * Экономика производства: выручка − сырьё − труд − накладные расходы.
+ * Накладные заданы месячными суммами и разнесены на период по дням; расчёт
+ * всегда глобальный по производству, поэтому storeId/catalogId не принимаются.
+ */
+reportsRouter.get(
+  '/economics',
+  wrap(async (req, res) => {
+    const { from, to } = parsePeriod(req);
+    res.json(await economicsReport({ from, to }));
   })
 );
 

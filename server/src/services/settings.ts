@@ -329,6 +329,84 @@ export async function saveLaborSettings(next: LaborSettings, actor: Actor): Prom
   return next;
 }
 
+// ---------- накладные расходы производства ----------
+
+export const OVERHEADS_KEY = 'overheads';
+
+/**
+ * Постоянные месячные расходы производства. Разносятся на период
+ * пропорционально календарным дням и добавляются к сырью и труду.
+ */
+export interface OverheadSettings {
+  rentMonthly: number;
+  electricityMonthly: number;
+  taxesMonthly: number;
+  salaryOtherMonthly: number;
+  otherMonthly: number;
+}
+
+export const OVERHEADS_DEFAULTS: OverheadSettings = {
+  rentMonthly: 0,
+  electricityMonthly: 0,
+  taxesMonthly: 0,
+  salaryOtherMonthly: 0,
+  otherMonthly: 0,
+};
+
+const OVERHEAD_FIELDS: { key: keyof OverheadSettings; label: string }[] = [
+  { key: 'rentMonthly', label: 'Аренда' },
+  { key: 'electricityMonthly', label: 'Электричество' },
+  { key: 'taxesMonthly', label: 'Налоги' },
+  { key: 'salaryOtherMonthly', label: 'Зарплата (прочие)' },
+  { key: 'otherMonthly', label: 'Прочее' },
+];
+
+export function normalizeOverheads(raw: unknown): OverheadSettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const out = { ...OVERHEADS_DEFAULTS };
+  for (const { key, label } of OVERHEAD_FIELDS) {
+    if (o[key] === undefined) continue;
+    const value = Number(o[key]);
+    if (!Number.isFinite(value) || value < 0 || value > 100_000_000) {
+      throw new ApiError(400, `«${label}»: число от 0 до 100 000 000`);
+    }
+    out[key] = Math.round(value * 100) / 100;
+  }
+  return out;
+}
+
+export function overheadMonthlyTotal(settings: OverheadSettings): number {
+  return Math.round(
+    (settings.rentMonthly +
+      settings.electricityMonthly +
+      settings.taxesMonthly +
+      settings.salaryOtherMonthly +
+      settings.otherMonthly) *
+      100
+  ) / 100;
+}
+
+export async function overheadSettings(): Promise<OverheadSettings> {
+  const { rows } = await pool.query('select value from app_settings where key = $1', [OVERHEADS_KEY]);
+  if (!rows.length) return { ...OVERHEADS_DEFAULTS };
+  try {
+    return normalizeOverheads(rows[0].value);
+  } catch {
+    return { ...OVERHEADS_DEFAULTS };
+  }
+}
+
+export async function saveOverheadSettings(next: OverheadSettings, actor: Actor): Promise<OverheadSettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update
+        set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [OVERHEADS_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}
+
 // ---------- фиксация документов ----------
 
 export const DOCUMENTS_KEY = 'documents';

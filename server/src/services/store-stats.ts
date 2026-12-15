@@ -417,7 +417,7 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
         order by login`,
       [storeId]
     ),
-    deliveryWindows(),
+    deliveryWindows(pool, storeId),
   ]);
 
   const t = totals.rows[0];

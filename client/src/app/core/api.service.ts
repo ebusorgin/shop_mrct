@@ -556,6 +556,10 @@ export class ApiService {
   setDeliveryDate$(date: string, enabled: boolean): Observable<{ date: string; enabled: boolean }> {
     return this.http.put<{ date: string; enabled: boolean }>(`${this.base}/settings/delivery-calendar/${date}`, { enabled });
   }
+  /** Магазины, которым разрешён заказ на дату (порядок списка сохраняется); null — снять ограничение. */
+  saveDeliveryStores$(date: string, storeIds: number[] | null): Observable<{ date: string; storeIds: number[] | null }> {
+    return this.http.put<{ date: string; storeIds: number[] | null }>(`${this.base}/settings/delivery-calendar/${date}/stores`, { storeIds });
+  }
   /** Правило повторов из справочника периодов: дат в расписании оно не оставляет. */
   deliveryRule$(): Observable<M.DeliveryRule> {
     return this.http.get<M.DeliveryRule>(`${this.base}/settings/delivery-rule`);

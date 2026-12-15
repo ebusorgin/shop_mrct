@@ -81,7 +81,7 @@ export async function orderArchive(storeId: number | null): Promise<OrderArchive
         order by o.delivery_date desc, s.code`,
       [storeId]
     ),
-    deliveryWindows(),
+    deliveryWindows(pool, storeId),
   ]);
   return {
     today: windows.today,

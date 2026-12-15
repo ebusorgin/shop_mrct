@@ -107,7 +107,7 @@ storeRouter.get(
   wrap(async (req, res) => {
     const storeId = req.user?.storeId as number;
     const requested = String(req.query['date'] ?? '').trim();
-    const { today, cutoffHours, windows } = await deliveryWindows();
+    const { today, cutoffHours, windows } = await deliveryWindows(pool, storeId);
     const target = requested
       ? windows.find((window) => window.date === requested)
       : windows.find((window) => window.open);
@@ -191,7 +191,7 @@ storeRouter.put(
     const comment = String(raw.comment ?? '').trim().slice(0, 1000);
     const items = orderItemsInput(raw.items);
 
-    const { today, cutoffHours, windows } = await deliveryWindows();
+    const { today, cutoffHours, windows } = await deliveryWindows(pool, storeId);
     const target = windows.find((window) => window.date === deliveryDate);
     if (!target) throw new ApiError(409, 'На выбранную дату доставки нет');
     if (!target.open) throw new ApiError(409, 'Срок приёма заказа на эту дату закрыт');

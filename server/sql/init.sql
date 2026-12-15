@@ -513,6 +513,16 @@ create table if not exists delivery_schedule (
   created_by    int references users(id) on delete set null
 );
 
+-- Магазины, которым разрешён заказ на конкретную дату доставки; порядок массива —
+-- порядок в списке настроек. Нет строки для даты — могут заказывать все активные
+-- магазины, пустой массив — никто.
+create table if not exists delivery_date_stores (
+  delivery_date date primary key,
+  store_ids     int[] not null default '{}',
+  updated_at    timestamptz not null default now(),
+  updated_by    int references users(id) on delete set null
+);
+
 create table if not exists sessions (
   token_hash text primary key,
   user_id    int not null,

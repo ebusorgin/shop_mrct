@@ -97,3 +97,32 @@ export async function deliveryDates(from: string, days: number, client: Pool | P
   return [...dates].sort();
 }
 
+/** Является ли дата днём доставки: ручная отметка календаря или совпадение правила. */
+export async function isDeliveryDay(date: string, client: Pool | PoolClient = pool): Promise<boolean> {
+  const rule = await deliveryRule(client);
+  const day = new Date(`${date}T00:00:00Z`);
+  const weekday = day.getUTCDay() || 7;
+  if (rule.weekdays.includes(weekday) || rule.monthDays.includes(day.getUTCDate())) return true;
+  const { rows } = await client.query('select 1 from delivery_schedule where delivery_date = $1::date', [date]);
+  return rows.length > 0;
+}
+
+/** Ограничения по магазинам на даты: дата → id магазинов в порядке списка (только заданные даты). */
+export async function deliveryDateStores(client: Pool | PoolClient = pool): Promise<Record<string, number[]>> {
+  const { rows } = await client.query<{ date: string; store_ids: number[] }>(
+    `select to_char(delivery_date, 'YYYY-MM-DD') as date, store_ids
+       from delivery_date_stores
+      order by delivery_date`
+  );
+  return Object.fromEntries(rows.map((row) => [row.date, (row.store_ids ?? []).map(Number)]));
+}
+
+/** Разрешённые магазины даты: null — ограничения нет (могут все активные). */
+export async function allowedStoreIds(date: string, client: Pool | PoolClient = pool): Promise<number[] | null> {
+  const { rows } = await client.query<{ store_ids: number[] }>(
+    'select store_ids from delivery_date_stores where delivery_date = $1::date',
+    [date]
+  );
+  return rows.length ? (rows[0].store_ids ?? []).map(Number) : null;
+}
+

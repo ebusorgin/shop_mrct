@@ -12,7 +12,6 @@
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { savedGoogleSheet, summaryStart, type GoogleSheetTab } from './google-sheet';
-import { ensureFutureDocNumbers } from './order-numbering';
 
 export interface OrderHistoryResult {
   from: string | null;
@@ -241,9 +240,6 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
         [orderId, [...order.items.keys()], [...order.items.values()]]
       );
     }
-
-    // Новым заказам на сегодня и вперёд — номера по порядку отчёта, продолжая последовательность.
-    await ensureFutureDocNumbers(client);
   });
 
   const dates = [...new Set(orders.map((order) => order.date))].sort();

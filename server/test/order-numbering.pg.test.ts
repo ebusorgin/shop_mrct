@@ -94,8 +94,6 @@ const codeOf = async (orderId: number): Promise<string> => {
   return rows[0].code;
 };
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 before(async () => {
   admin = new Client({ ...conn, database: 'postgres' });
   await admin.connect();
@@ -225,47 +223,27 @@ test('выписанную дату отчёт не перенумеровыва
   assert.equal(await docOf(o5), '900');
 });
 
-test('прошедшую дату не нумерует ни отчёт, ни импорт', async () => {
+test('прошедшую дату не нумерует и отчёт', async () => {
   const s3 = await makeStore('Mix 38103');
   const old = await makeOrder(s3, -1);
 
   assert.equal(await numbering.ensureDeliveryDocNumbers(await dateOffset(-1)), 0);
   assert.equal(await docOf(old), null);
-
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    assert.equal(await numbering.ensureFutureDocNumbers(client), 0);
-    await client.query('commit');
-  } finally {
-    client.release();
-  }
-  assert.equal(await docOf(old), null);
 });
 
-test('импорт нумерует все будущие даты по датам и кодам магазинов', async () => {
-  const s5 = await makeStore('Mix 38105');
+test('на одну дату номера выдаются при первом обращении, импорт их не трогает', async () => {
   const s3 = await makeStore('Mix 38103');
-  const later3 = await makeOrder(s3, 5);
-  const later5 = await makeOrder(s5, 5);
-  const sooner5 = await makeOrder(s5, 2);
-  const sooner3 = await makeOrder(s3, 2);
-  const past = await makeOrder(s3, -1);
+  const s5 = await makeStore('Mix 38105');
+  const o3 = await makeOrder(s3, 3);
+  const o5 = await makeOrder(s5, 3);
 
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    assert.equal(await numbering.ensureFutureDocNumbers(client), 4);
-    await client.query('commit');
-  } finally {
-    client.release();
-  }
+  // Заказ, сохранённый магазином, номера не получил.
+  assert.equal(await docOf(o3), null);
+  assert.equal(await docOf(o5), null);
 
-  assert.equal(await docOf(sooner3), '867');
-  assert.equal(await docOf(sooner5), '868');
-  assert.equal(await docOf(later3), '869');
-  assert.equal(await docOf(later5), '870');
-  assert.equal(await docOf(past), null);
+  assert.equal(await numbering.ensureDeliveryDocNumbers(await dateOffset(3)), 2);
+  assert.equal(await docOf(o3), '867');
+  assert.equal(await docOf(o5), '868');
 });
 
 test('с нового года счётчик начинается с 1', async () => {
@@ -277,14 +255,8 @@ test('с нового года счётчик начинается с 1', async 
   const next3 = await makeOrderOn(s3, next);
   const next5 = await makeOrderOn(s5, next);
 
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    assert.equal(await numbering.ensureFutureDocNumbers(client), 3);
-    await client.query('commit');
-  } finally {
-    client.release();
-  }
+  await numbering.ensureDeliveryDocNumbers(await dateOffset(0));
+  await numbering.ensureDeliveryDocNumbers(next);
 
   assert.equal(await docOf(thisYear), '867');
   assert.equal(await docOf(next3), '1');
@@ -332,40 +304,4 @@ test('параллельная печать одной даты завершае
   assert.equal(new Set(docs).size, 6, 'номера уникальны');
   // Счётчик равен последнему выданному номеру: дыр и лишних списаний нет.
   assert.equal(await counterValue(y), 872);
-});
-
-test('импорт не падает, если номера уже выдала параллельная транзакция', async () => {
-  const y = await currentYear();
-  const s3 = await makeStore('Mix 38103');
-  const s5 = await makeStore('Mix 38105');
-  const o3 = await makeOrder(s3, 7);
-  const o5 = await makeOrder(s5, 7);
-
-  const first = await pool.connect();
-  const second = await pool.connect();
-  let importer: Promise<number> | null = null;
-  try {
-    await first.query('begin');
-    assert.equal(await numbering.ensureFutureDocNumbers(first), 2);
-
-    // Второй импорт стартует, пока первый ещё держит блокировки.
-    await second.query('begin');
-    importer = numbering.ensureFutureDocNumbers(second);
-    importer.catch(() => undefined); // необработанный reject не должен уронить процесс
-    await sleep(200);
-    await first.query('commit');
-
-    // Ранее здесь бросался обычный Error «Заказ #N уже получил номер».
-    assert.equal(await importer, 0);
-    await second.query('commit');
-  } finally {
-    await first.query('rollback').catch(() => undefined);
-    await second.query('rollback').catch(() => undefined);
-    first.release();
-    second.release();
-  }
-
-  assert.equal(await docOf(o3), '867');
-  assert.equal(await docOf(o5), '868');
-  assert.equal(await counterValue(y), 868);
 });

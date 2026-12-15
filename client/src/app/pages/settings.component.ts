@@ -24,6 +24,23 @@ interface DeliveryDay {
   weekend: boolean;
 }
 
+/** Всплывающее меню выбора магазинов у дня доставки. */
+interface DeliveryStoresPopover {
+  date: string;
+  label: string;
+  left: number;
+  top: number;
+  maxHeight: number;
+}
+
+/** Строка списка магазинов в меню доставки. */
+interface StorePickRow {
+  id: number;
+  code: string;
+  name: string;
+  checked: boolean;
+}
+
 /** Фасовка карты для ручного сопоставления строк Google-таблицы. */
 interface LinkPackaging {
   id: number;
@@ -170,6 +187,34 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
     .delivery-swatch.selected.rule-week { border:1px solid var(--brand-blue-dark); background:linear-gradient(135deg, var(--accent-soft) 0 50%, var(--green-soft) 50% 100%); }
     .delivery-swatch.selected.rule-both { border:1px solid var(--brand-blue-dark); background:linear-gradient(135deg, var(--accent-soft) 0 33.4%, var(--green-soft) 33.4% 66.7%, var(--amber-soft) 66.7% 100%); box-shadow:none; }
     .delivery-status { min-height:18px; text-align:right; }
+    /* ---------- магазины доставки: бейдж на дне и всплывающее меню со списком ---------- */
+    .delivery-cell { position:relative; min-width:0; }
+    .delivery-cell .delivery-day { width:100%; }
+    .day-stores-btn { position:absolute; right:2px; bottom:2px; display:inline-flex; align-items:center; gap:1px;
+      height:13px; padding:0 3px; border:0; border-radius:7px; background:rgba(255,255,255,.9); color:var(--muted);
+      font-size:8.5px; font-weight:700; line-height:1; cursor:pointer; box-shadow:0 0 0 1px var(--border); }
+    .day-stores-btn:hover { color:var(--brand-blue-dark); box-shadow:0 0 0 1px var(--brand-blue-dark); }
+    .day-stores-btn:focus-visible { outline:2px solid var(--brand-blue-dark); outline-offset:1px; }
+    .day-stores-btn.limited { background:var(--amber-soft); color:#8a6508; box-shadow:0 0 0 1px var(--amber); }
+    .stores-pop-backdrop { position:fixed; inset:0; z-index:60; }
+    .stores-pop { position:fixed; z-index:61; width:300px; max-height:70vh; overflow:auto; padding:14px;
+      border:1px solid var(--border); border-radius:12px; background:var(--panel); box-shadow:0 14px 38px rgba(15,23,42,.22); }
+    .stores-pop-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; }
+    .stores-pop-head b { font-size:14px; }
+    .stores-pop-x { padding:2px 5px; border:0; border-radius:6px; background:transparent; color:var(--muted); font-size:14px; cursor:pointer; }
+    .stores-pop-x:hover { background:var(--bg); color:var(--text); }
+    .stores-pop-note { margin:0 0 10px; color:var(--muted); font-size:11.5px; line-height:1.45; }
+    .stores-pop-list { list-style:none; margin:0 0 10px; padding:0; display:flex; flex-direction:column; gap:4px; }
+    .stores-pop-row { display:flex; align-items:center; gap:8px; padding:5px 8px; border:1px solid var(--border);
+      border-radius:8px; background:var(--panel); font-size:12.5px; }
+    .stores-pop-row.off { border-style:dashed; background:var(--bg); color:var(--muted); }
+    .stores-pop-row[draggable="true"] { cursor:grab; }
+    .stores-pop-row.dragging { opacity:.45; }
+    .stores-pop-grip { color:var(--muted); font-size:13px; line-height:1; user-select:none; }
+    .stores-pop-row.off .stores-pop-grip { visibility:hidden; }
+    .stores-pop-row label { display:flex; align-items:center; gap:7px; min-width:0; flex:1 1 auto; cursor:pointer; }
+    .stores-pop-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .stores-pop-foot { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:11.5px; }
     .delivery-error { display:flex; align-items:center; gap:12px; justify-content:space-between; }
 
     /* ---------- вкладки правила ---------- */
@@ -513,21 +558,30 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
                 }
                 @for (day of month.days; track $index) {
                   @if (day) {
-                    <button type="button" class="delivery-day" [class.weekend]="day.weekend"
-                            [class.today]="day.date === calendarToday()" [class.selected]="deliveryDates().has(day.date)"
-                            [class.rule]="ruleKind(day.date)" [class.rule-week]="ruleKind(day.date) === 'week'"
-                            [class.rule-month]="ruleKind(day.date) === 'month'" [class.rule-both]="ruleKind(day.date) === 'both'"
-                            [class.locked]="day.date <= calendarToday()"
-                            [class.pending]="calendarSaving().has(day.date)" [attr.data-date]="day.date"
-                            [attr.aria-label]="day.label" [attr.aria-pressed]="deliveryDates().has(day.date)"
-                            [attr.aria-current]="day.date === calendarToday() ? 'date' : null"
-                            [attr.title]="ruleHint(day.date)"
-                            [disabled]="!calendarReady() || ruleSaving() || day.date <= calendarToday() || calendarSaving().has(day.date)" (click)="toggleDelivery(day)">
-                      {{ day.number }}
-                      @if (deliveryDays().has(day.date)) {
-                        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6l2.5 2.5L10 3" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
+                    <div class="delivery-cell">
+                      <button type="button" class="delivery-day" [class.weekend]="day.weekend"
+                              [class.today]="day.date === calendarToday()" [class.selected]="deliveryDates().has(day.date)"
+                              [class.rule]="ruleKind(day.date)" [class.rule-week]="ruleKind(day.date) === 'week'"
+                              [class.rule-month]="ruleKind(day.date) === 'month'" [class.rule-both]="ruleKind(day.date) === 'both'"
+                              [class.locked]="day.date <= calendarToday()"
+                              [class.pending]="calendarSaving().has(day.date)" [attr.data-date]="day.date"
+                              [attr.aria-label]="day.label" [attr.aria-pressed]="deliveryDates().has(day.date)"
+                              [attr.aria-current]="day.date === calendarToday() ? 'date' : null"
+                              [attr.title]="ruleHint(day.date)"
+                              [disabled]="!calendarReady() || ruleSaving() || day.date <= calendarToday() || calendarSaving().has(day.date)" (click)="toggleDelivery(day)">
+                        {{ day.number }}
+                        @if (deliveryDays().has(day.date)) {
+                          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6l2.5 2.5L10 3" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
+                        }
+                      </button>
+                      @if (deliveryDays().has(day.date) && day.date > calendarToday()) {
+                        <button type="button" class="day-stores-btn" [class.limited]="!!calendarStores()[day.date]"
+                                [attr.aria-label]="'Магазины доставки ' + day.label" [title]="dayStoresTitle(day.date)"
+                                aria-haspopup="dialog" (click)="openStoresPopover(day, $event)">
+                          🏪@if (calendarStores()[day.date]) {<span>{{ dayStoresLabel(day.date) }}</span>}
+                        </button>
                       }
-                    </button>
+                    </div>
                   } @else { <span aria-hidden="true"></span> }
                 }
               </div>
@@ -547,6 +601,48 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
             @if (calendarLoading()) { Загружаем расписание… }
             @else if (calendarSaving().size) { Сохраняем… }
             @else { {{ calendarMsg() || 'Изменения сохраняются автоматически. Клик ставит или снимает ручную отметку, правило он не выключает.' }} }
+          </div>
+        </div>
+      }
+
+      @if (storePopover(); as pop) {
+        <div class="stores-pop-backdrop" (click)="closeStoresPopover()"></div>
+        <div class="stores-pop" role="dialog" aria-label="Магазины доставки" [style.left.px]="pop.left" [style.top.px]="pop.top" [style.maxHeight.px]="pop.maxHeight">
+          <div class="stores-pop-head">
+            <b>Магазины доставки · {{ pop.label }}</b>
+            <button type="button" class="stores-pop-x" aria-label="Закрыть" (click)="closeStoresPopover()">✕</button>
+          </div>
+          <p class="stores-pop-note">
+            Заказывать на эту дату смогут только отмеченные магазины.
+            Порядок меняется перетаскиванием за ⠿.
+          </p>
+          @if (storePopoverErr()) { <div class="err" role="alert">{{ storePopoverErr() }}</div> }
+          @if (!storePopoverRows().length) {
+            <p class="muted">Загрузка…</p>
+          } @else {
+            <ul class="stores-pop-list" (dragover)="$event.preventDefault()">
+              @for (row of storePopoverRows(); track row.id) {
+                <li class="stores-pop-row" [class.off]="!row.checked" [class.dragging]="dragStoreId() === row.id"
+                    [attr.draggable]="row.checked && !storePopoverSaving() ? 'true' : null"
+                    (dragstart)="onStoreDragStart(row, $event)" (dragover)="onStoreDragOver(row, $event)"
+                    (drop)="onStoreDrop(row, $event)" (dragend)="onStoreDragEnd()">
+                  <span class="stores-pop-grip" aria-hidden="true">⠿</span>
+                  <label>
+                    <input type="checkbox" [checked]="row.checked" [disabled]="storePopoverSaving()"
+                           (change)="toggleStoreInPopover(row)" />
+                    <b>{{ row.code }}</b>
+                    <span class="stores-pop-name">{{ row.name }}</span>
+                  </label>
+                </li>
+              }
+            </ul>
+          }
+          <div class="stores-pop-foot">
+            <button type="button" class="btn sm" [disabled]="storePopoverSaving() || !calendarStores()[pop.date]"
+                    (click)="resetStoresPopover()">Все магазины</button>
+            <span class="muted" role="status">
+              @if (storePopoverSaving()) { Сохраняем… } @else { {{ popoverSummary(pop.date) }} }
+            </span>
           </div>
         </div>
       }
@@ -1737,6 +1833,14 @@ export class SettingsComponent implements OnInit {
   calendarErr = signal('');
   calendarMsg = signal('');
   deliveryDates = signal(new Set<string>());
+  /** Ограничения по магазинам: дата → id в порядке списка (только заданные даты). */
+  calendarStores = signal<Record<string, number[]>>({});
+  /** Активные магазины для меню выбора магазинов доставки. */
+  storePickerPoints = signal<PointCard[]>([]);
+  storePopover = signal<DeliveryStoresPopover | null>(null);
+  storePopoverSaving = signal(false);
+  storePopoverErr = signal('');
+  dragStoreId = signal<number | null>(null);
   calendarMonths = computed(() => Array.from({ length: 3 }, (_, index) => {
     const first = new Date(this.calendarAnchor.getFullYear(), this.calendarAnchor.getMonth() + this.calendarOffset() + index, 1, 12);
     const year = first.getFullYear();
@@ -1837,6 +1941,140 @@ export class SettingsComponent implements OnInit {
     for (const date of this.deliveryDays()) if (date >= from && date <= to) total++;
     return total;
   });
+
+  /** Строки меню магазинов: отмеченные сверху в порядке списка, затем остальные. */
+  readonly storePopoverRows = computed<StorePickRow[]>(() => {
+    const pop = this.storePopover();
+    if (!pop) return [];
+    const points = this.storePickerPoints();
+    const override = this.calendarStores()[pop.date];
+    const byId = new Map(points.map((p) => [p.id, p]));
+    const checkedIds = override ?? points.map((p) => p.id);
+    const rows: StorePickRow[] = [];
+    const seen = new Set<number>();
+    for (const id of checkedIds) {
+      const point = byId.get(id);
+      if (!point) continue;
+      rows.push({ id: point.id, code: point.code, name: point.name, checked: true });
+      seen.add(id);
+    }
+    for (const point of points) {
+      if (!seen.has(point.id)) rows.push({ id: point.id, code: point.code, name: point.name, checked: false });
+    }
+    return rows;
+  });
+
+  /** На бейдже дня: пусто при ограничении «все», иначе число разрешённых магазинов. */
+  dayStoresLabel(date: string): string {
+    const override = this.calendarStores()[date];
+    return override ? String(override.length) : '';
+  }
+
+  dayStoresTitle(date: string): string {
+    const override = this.calendarStores()[date];
+    if (!override) return 'Магазины доставки: могут все';
+    return `Магазины доставки: разрешено ${override.length} из ${this.storePickerPoints().length}`;
+  }
+
+  popoverSummary(date: string): string {
+    const override = this.calendarStores()[date];
+    const total = this.storePickerPoints().length;
+    return override
+      ? `Разрешено: ${override.length} из ${total}`
+      : 'Ограничений нет — могут все магазины';
+  }
+
+  openStoresPopover(day: DeliveryDay, event: Event): void {
+    event.stopPropagation();
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const width = 300;
+    const left = Math.max(8, Math.min(rect.left - 40, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 460));
+    const maxHeight = Math.max(220, window.innerHeight - top - 12);
+    this.storePopoverErr.set('');
+    this.storePopover.set({ date: day.date, label: day.label, left, top, maxHeight });
+    if (!this.storePickerPoints().length) {
+      this.api.points$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        next: (points) => this.storePickerPoints.set(points.filter((p) => p.active !== false)),
+        error: (e: unknown) => this.storePopoverErr.set(`Не удалось загрузить магазины: ${httpErr(e)}`),
+      });
+    }
+  }
+
+  closeStoresPopover(): void {
+    this.storePopover.set(null);
+    this.dragStoreId.set(null);
+    this.storePopoverErr.set('');
+  }
+
+  private saveStoresForPopover(storeIds: number[] | null): void {
+    const pop = this.storePopover();
+    if (!pop || this.storePopoverSaving()) return;
+    this.storePopoverSaving.set(true);
+    this.storePopoverErr.set('');
+    this.api.saveDeliveryStores$(pop.date, storeIds).pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.storePopoverSaving.set(false)),
+    ).subscribe({
+      next: (saved) => {
+        this.calendarStores.update((map) => {
+          const next = { ...map };
+          if (saved.storeIds === null) delete next[saved.date];
+          else next[saved.date] = saved.storeIds;
+          return next;
+        });
+        this.calendarMsg.set(saved.storeIds
+          ? `Сохранено: ${pop.label} — магазины доставки ограничены (${saved.storeIds.length}).`
+          : `Сохранено: ${pop.label} — магазины доставки без ограничений.`);
+      },
+      error: (e: unknown) => this.storePopoverErr.set(`Не удалось сохранить список: ${httpErr(e)}`),
+    });
+  }
+
+  toggleStoreInPopover(row: StorePickRow): void {
+    if (this.storePopoverSaving()) return;
+    const checked = this.storePopoverRows().filter((r) => r.checked).map((r) => r.id);
+    this.saveStoresForPopover(row.checked ? checked.filter((id) => id !== row.id) : [...checked, row.id]);
+  }
+
+  resetStoresPopover(): void {
+    if (this.storePopoverSaving()) return;
+    this.saveStoresForPopover(null);
+  }
+
+  onStoreDragStart(row: StorePickRow, event: DragEvent): void {
+    if (!row.checked || this.storePopoverSaving()) {
+      event.preventDefault();
+      return;
+    }
+    this.dragStoreId.set(row.id);
+    event.dataTransfer?.setData('text/plain', String(row.id));
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  }
+
+  onStoreDragOver(row: StorePickRow, event: DragEvent): void {
+    if (this.dragStoreId() == null || !row.checked) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  }
+
+  onStoreDrop(row: StorePickRow, event: DragEvent): void {
+    event.preventDefault();
+    const from = this.dragStoreId();
+    this.dragStoreId.set(null);
+    if (from == null || from === row.id || !row.checked || this.storePopoverSaving()) return;
+    const ids = this.storePopoverRows().filter((r) => r.checked).map((r) => r.id);
+    const next = ids.filter((id) => id !== from);
+    const at = next.indexOf(row.id);
+    if (at < 0) return;
+    next.splice(at, 0, from);
+    if (next.join(',') === ids.join(',')) return;
+    this.saveStoresForPopover(next);
+  }
+
+  onStoreDragEnd(): void {
+    this.dragStoreId.set(null);
+  }
 
   ruleKind(date: string): RuleKind | null {
     return this.ruleDays().get(date) ?? null;
@@ -1998,6 +2236,10 @@ export class SettingsComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadCalendar();
+    this.api.points$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (points) => this.storePickerPoints.set(points.filter((p) => p.active !== false)),
+      error: () => undefined,
+    });
     this.loadRule();
     this.loadCutoff();
     this.loadLaborPolicy();
@@ -2030,9 +2272,10 @@ export class SettingsComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.calendarLoading.set(false)),
     ).subscribe({
-      next: ({ today, dates }) => {
+      next: ({ today, dates, stores }) => {
         this.calendarToday.set(today);
         this.deliveryDates.set(new Set(dates));
+        this.calendarStores.set(stores ?? {});
         this.calendarReady.set(true);
       },
       error: (e: unknown) => this.calendarErr.set(`Не удалось загрузить расписание: ${httpErr(e)}`),

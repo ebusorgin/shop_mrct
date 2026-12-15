@@ -28,8 +28,14 @@ export interface DeliveryWindows {
   windows: DeliveryWindow[];
 }
 
-/** Все даты доставки впереди: календарь показывает и закрытые сроки, и будущие дни. */
-export async function deliveryWindows(client: Pool | PoolClient = pool): Promise<DeliveryWindows> {
+/**
+ * Все даты доставки впереди: календарь показывает и закрытые сроки, и будущие дни.
+ * С `storeId` даты, где список магазинов задан и не содержит этот магазин, не возвращаются.
+ */
+export async function deliveryWindows(
+  client: Pool | PoolClient = pool,
+  storeId: number | null = null
+): Promise<DeliveryWindows> {
   const { rows } = await client.query<{ today: string }>(
     `select to_char(current_date, 'YYYY-MM-DD') as today`
   );
@@ -48,10 +54,24 @@ export async function deliveryWindows(client: Pool | PoolClient = pool): Promise
         [dates, settings.cutoffHours, ORDER_TZ]
       )
     : { rows: [] };
+  let visible = list;
+  if (storeId != null && list.length) {
+    const { rows: overrides } = await client.query<{ date: string; store_ids: number[] }>(
+      `select to_char(delivery_date, 'YYYY-MM-DD') as date, store_ids
+         from delivery_date_stores
+        where delivery_date = any($1::date[])`,
+      [list.map((row) => row.date)]
+    );
+    const restricted = new Map(overrides.map((row) => [row.date, (row.store_ids ?? []).map(Number)]));
+    visible = list.filter((row) => {
+      const allowed = restricted.get(row.date);
+      return allowed === undefined || allowed.includes(storeId);
+    });
+  }
   return {
     today,
     cutoffHours: settings.cutoffHours,
-    windows: list.map((row) => ({
+    windows: visible.map((row) => ({
       date: row.date,
       deadline: row.deadline.toISOString(),
       open: row.open,

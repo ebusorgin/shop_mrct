@@ -933,6 +933,8 @@ export interface QoderDialogJob {
 export interface DeliveryCalendar {
   today: string;
   dates: string[];
+  /** Ограничения по магазинам: дата → id магазинов в порядке списка (только заданные даты). */
+  stores: Record<string, number[]>;
 }
 
 /** Повторяющиеся доставки: дни недели по ISO (1=пн) ИЛИ числа месяца (1..31). */

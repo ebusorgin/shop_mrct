@@ -6,15 +6,12 @@
  * и увеличивается в той же транзакции, что и запись номера: откат транзакции
  * откатывает и номер, поэтому дыр в нумерации не остаётся.
  *
- * Сохранение заказа номер не выдаёт: иначе номера шли бы в порядке сохранений,
- * а печатается отчёт в порядке кода магазина. До выписки номера даты
- * выстраиваются по порядку печати (код магазина, затем id); после выписки
- * (когда появились order_documents) они заморожены. Старые заказы без номера
- * сохраняют прежний вид «год-id» в отчёте.
- *
- * Гонка нумерации не ошибка: если номер параллельно выдал другой путь,
- * заказ пропускается, а счётчик не расходуется. Поэтому транзакция
- * вызывающего (импорт) не откатывается.
+ * Номер не выдаётся ни при сохранении заказа, ни при импорте истории: иначе
+ * номера шли бы в порядке сохранений или поступления листов. До выписки номера
+ * даты выстраиваются по порядку печати (код магазина, затем id) при первом
+ * обращении к отчёту/списанию/выписке; после выписки (когда появились
+ * order_documents) они заморожены. Старые заказы без номера сохраняют
+ * прежний вид «год-id» в отчёте.
  */
 import type { PoolClient } from 'pg';
 import { tx } from '../db';
@@ -31,39 +28,6 @@ async function nextDocNo(client: PoolClient, year: number): Promise<number> {
     [year]
   );
   return Number(rows[0].last_no);
-}
-
-/**
- * Выдать номера перечисленным заказам в заданном порядке; уже выданные пропускает.
- *
- * Каждая строка блокируется перед выдачей: между выборкой заказов и нумерацией
- * номер мог выдать параллельный путь (другой импорт). Тогда строка просто
- * пропускается и счётчик не тратится — ошибку не бросаем, иначе откатывалась бы
- * вся транзакция вызывающего.
- */
-async function assignDocNumbers(
-  client: PoolClient,
-  rows: { id: number; doc_year: number }[]
-): Promise<number> {
-  let assigned = 0;
-  for (const row of rows) {
-    const { rows: locked } = await client.query<{ doc_no: string | null }>(
-      `select doc_no from store_orders where id = $1 for update`,
-      [row.id]
-    );
-    // Номер уже есть (или заказ удалён) — пропускаем, счётчик не расходуем.
-    if (!locked.length || locked[0].doc_no !== null) continue;
-    const docNo = await nextDocNo(client, Number(row.doc_year));
-    const { rowCount } = await client.query(
-      `update store_orders
-          set doc_no = $2, doc_year = $3
-        where id = $1 and doc_no is null`,
-      [row.id, docNo, row.doc_year]
-    );
-    if (!rowCount) continue; // страховка: строку занял кто-то ещё в этой же транзакции
-    assigned++;
-  }
-  return assigned;
 }
 
 /**
@@ -126,21 +90,4 @@ export async function ensureDeliveryDocNumbers(deliveryDate: string): Promise<nu
     }
     return assigned;
   });
-}
-
-/**
- * Номера для всех будущих заказов без номера — после импорта Google-таблицы.
- * Порядок: дата доставки, код магазина, id. Выполняется в транзакции импорта;
- * при выписке дата всё равно выстроится в порядке печати.
- */
-export async function ensureFutureDocNumbers(client: PoolClient): Promise<number> {
-  const { rows } = await client.query<{ id: number; doc_year: number }>(
-    `select o.id, extract(year from o.delivery_date)::int as doc_year
-       from store_orders o
-       join stores s on s.id = o.store_id
-      where o.doc_no is null
-        and o.delivery_date >= current_date
-      order by o.delivery_date, s.code, o.id`
-  );
-  return assignDocNumbers(client, rows.map((row) => ({ id: Number(row.id), doc_year: Number(row.doc_year) })));
 }

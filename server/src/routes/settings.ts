@@ -12,6 +12,8 @@ import { requireOffice } from '../services/auth';
 import {
   deliveryRule,
   deliveryRuleInput,
+  deliveryDateStores,
+  isDeliveryDay,
   writeDeliveryRule,
   type DeliveryRule,
 } from '../services/delivery-rule';
@@ -91,7 +93,69 @@ settingsRouter.get(
                        '{}'::text[]) as dates
          from delivery_schedule`
     );
-    res.json({ today: rows[0].today, dates: rows[0].dates });
+    // Ограничения по магазинам: только даты, для которых список задан явно.
+    res.json({ today: rows[0].today, dates: rows[0].dates, stores: await deliveryDateStores() });
+  })
+);
+
+/**
+ * Магазины, которым разрешён заказ на дату доставки, в порядке списка (перетаскивание).
+ * storeIds: null — снять ограничение, заказывать снова могут все активные магазины;
+ * пустой массив — не может никто.
+ */
+settingsRouter.put(
+  '/delivery-calendar/:date/stores',
+  requireOffice,
+  wrap(async (req, res) => {
+    const date = deliveryDate(req.params.date);
+    const raw = (req.body ?? {}).storeIds;
+    let storeIds: number[] | null = null;
+    if (raw !== null && raw !== undefined) {
+      if (!Array.isArray(raw)) throw new ApiError(400, 'Поле «storeIds»: массив id магазинов или null');
+      const seen = new Set<number>();
+      for (const value of raw) {
+        const id = Number(value);
+        if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Поле «storeIds»: нужны целые id магазинов');
+        seen.add(id);
+      }
+      storeIds = [...seen];
+    }
+    const result = await tx(async (client) => {
+      const { rows: [clock] } = await client.query<{ today: string }>(
+        "select to_char(current_date, 'YYYY-MM-DD') as today"
+      );
+      if (date <= clock.today) throw new ApiError(400, 'Сегодняшнюю и прошедшие даты доставки нельзя изменять');
+      if (!(await isDeliveryDay(date, client))) {
+        throw new ApiError(400, 'Дата не является днём доставки — сначала включите доставку в календаре');
+      }
+      if (storeIds) {
+        const { rows: found } = await client.query<{ id: number }>(
+          'select id from stores where id = any($1::int[]) and deleted_at is null',
+          [storeIds]
+        );
+        if (found.length !== storeIds.length) throw new ApiError(400, 'Указан несуществующий магазин');
+        await client.query(
+          `insert into delivery_date_stores (delivery_date, store_ids, updated_at, updated_by)
+           values ($1::date, $2::int[], now(), $3)
+           on conflict (delivery_date) do update
+             set store_ids = excluded.store_ids, updated_at = now(), updated_by = excluded.updated_by`,
+          [date, storeIds, req.user?.id ?? null]
+        );
+      } else {
+        await client.query('delete from delivery_date_stores where delivery_date = $1::date', [date]);
+      }
+      await auditTx(client, req.user, {
+        action: 'update',
+        entity: 'setting',
+        entityId: 'delivery-calendar',
+        title: storeIds
+          ? `Доставка ${date}: магазинов ${storeIds.length}`
+          : `Доставка ${date}: магазины не ограничены`,
+        details: { date, storeIds },
+      });
+      return { date, storeIds };
+    });
+    res.json(result);
   })
 );
 

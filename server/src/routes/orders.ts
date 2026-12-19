@@ -4,12 +4,17 @@
  *   GET /api/orders/archive — все сохранённые заказы с составом и итогами,
  *                             свежие даты доставки первыми.
  */
+import { keepOrder, pendingConflicts } from '../services/order-comparison';
+import { importOrderHistory } from '../services/order-history';
 import { Router } from 'express';
 import type { Request } from 'express';
 import { ZipArchive } from 'archiver';
-import { pool } from '../db';
+import { tx } from '../db';
+import { config } from '../config';
+import { accountingAccess, assertOpenOrder } from '../services/accounting-guards';
+import type { PoolClient } from 'pg';
 import { ApiError, wrap } from '../http';
-import { audit } from '../services/audit';
+import { auditTx } from '../services/audit';
 import { orderArchive } from '../services/order-archive';
 import { orderReport, VAT_RATE, type ReportLine } from '../services/order-report';
 import { updateIssuedDocument, type IssuedLineChange } from '../services/order-documents';
@@ -22,6 +27,33 @@ import {
 } from '../services/delivery-writeoff';
 
 export const ordersRouter = Router();
+
+// Только сохранённая копия листов, без Google API. На пилоте сравнение обязательно.
+if (config.pilot) {
+  ordersRouter.post('/history', requireAdmin, wrap(async (req, res) => {
+    const { date, token } = req.body ?? {};
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ApiError(400, 'Выберите дату');
+    if (token !== undefined && typeof token !== 'string') throw new ApiError(400, 'Сначала сравните лист');
+    res.json(await importOrderHistory([date], { actor: req.user, preview: token === undefined, expected: token }));
+  }));
+  ordersRouter.get('/history/conflicts', requireAdmin, wrap(async (_req, res) => {
+    res.json((await pendingConflicts()).rows);
+  }));
+  ordersRouter.post('/history/conflicts/:id/keep', requireAdmin, wrap(async (req, res) => {
+    await keepOrder(String(req.params.id), String(req.body?.reason ?? ''), req.user);
+    res.json({ ok: true });
+  }));
+}
+
+async function editableOrder(client: PoolClient, orderId: number) {
+  const { rows: [order] } = await client.query(
+    `select delivery_date::text as date, store_id, delivery_date<current_date as past, line_order
+       from store_orders where id=$1`, [orderId]);
+  if (!order) throw new ApiError(404, 'Заказ не найден');
+  await assertOpenOrder(client, order.date, order.store_id);
+  if (order.past) throw new ApiError(409, 'Изменения прошедших заказов запрещены');
+  return order;
+}
 
 ordersRouter.get(
   '/archive',
@@ -123,6 +155,7 @@ function parseLang(raw: unknown): 'ru' | 'en' | 'sr' {
 /** Предпросмотр отчёта-отгрузки: ?date=YYYY-MM-DD&storeId=&price=sale|cost (без storeId — все магазины). */
 ordersRouter.get(
   '/report',
+  accountingAccess('read'),
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang } = parseReportQuery(req);
     res.json(await orderReport(date, storeId, priceMode, vatRate, lang, true));
@@ -136,6 +169,7 @@ ordersRouter.get(
 ordersRouter.put(
   '/report/lines',
   requireAdmin,
+  accountingAccess('correctDocument'),
   wrap(async (req, res) => {
     const body = (req.body ?? {}) as { date?: unknown; storeId?: unknown; reason?: unknown; lines?: unknown };
     const date = String(body.date ?? '');
@@ -211,6 +245,7 @@ ordersRouter.get(
  */
 ordersRouter.put(
   '/report/order',
+  accountingAccess('editOrder'),
   wrap(async (req, res) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
     const orderId = Number(raw.orderId);
@@ -230,26 +265,18 @@ ordersRouter.put(
       throw new ApiError(400, 'packagingIds: ожидается непустой список уникальных id');
     }
 
-    const { rows: existing } = await pool.query<{ id: number }>(
-      'select packaging_id as id from store_order_items where order_id = $1 order by packaging_id',
-      [orderId]
-    );
-    if (!existing.length) throw new ApiError(404, 'Заказ не найден');
-
-    const actual = new Set(existing.map((r) => r.id));
-    const wanted = ids.filter((id) => actual.has(id));
-    const seen = new Set(wanted);
-    // Позиции, которых не было в присланном списке (заказ успели изменить),
-    // дописываем в конец, чтобы они не пропали из документа.
-    const final = [...wanted, ...existing.map((r) => r.id).filter((id) => !seen.has(id))];
-
-    await pool.query('update store_orders set line_order = $2::int[] where id = $1', [orderId, final]);
-    await audit(req.user, {
-      action: 'update',
-      entity: 'store_order',
-      entityId: orderId,
-      title: 'Порядок позиций отчёта-отгрузки',
-      details: { positions: final.length },
+    const final = await tx(async client => {
+      const order = await editableOrder(client, orderId);
+      const { rows } = await client.query<{ id: number }>(
+        'select packaging_id as id from store_order_items where order_id = $1 order by packaging_id', [orderId]);
+      const actual = new Set(rows.map(r => r.id));
+      if (actual.size !== ids.length || ids.some(id => !actual.has(id))) {
+        throw new ApiError(409, 'Состав заказа изменился. Обновите отчёт');
+      }
+      await client.query('update store_orders set line_order=$2::int[] where id=$1', [orderId, ids]);
+      await auditTx(client, req.user, { action: 'update', entity: 'store_order', entityId: orderId,
+        title: 'Порядок позиций отчёта-отгрузки', details: { before: order.line_order, after: ids } });
+      return ids;
     });
     res.json({ ok: true, packagingIds: final });
   })
@@ -263,6 +290,7 @@ ordersRouter.put(
  */
 ordersRouter.put(
   '/report/line',
+  accountingAccess('editOrder'),
   wrap(async (req, res) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
     const orderId = Number(raw.orderId);
@@ -278,32 +306,16 @@ ordersRouter.put(
       throw new ApiError(400, 'qty: количество упаковок — целое число от 1 до 999');
     }
 
-    const { rows: orderRows } = await pool.query<{ id: number; past: boolean }>(
-      'select id, delivery_date < current_date as past from store_orders where id = $1',
-      [orderId]
-    );
-    if (!orderRows.length) throw new ApiError(404, 'Заказ не найден');
-    // Прошлые доставки — история: количество в них не меняется.
-    if (orderRows[0].past) {
-      throw new ApiError(409, 'Нельзя менять количество в прошлом заказе');
-    }
-
-    const upd = await pool.query(
-      'update store_order_items set qty = $3 where order_id = $1 and packaging_id = $2',
-      [orderId, packagingId, qty]
-    );
-    if (!upd.rowCount) throw new ApiError(404, 'Позиции нет в этом заказе');
-
-    await pool.query(
-      'update store_orders set updated_at = now(), updated_by = $2 where id = $1',
-      [orderId, req.user?.id ?? null]
-    );
-    await audit(req.user, {
-      action: 'update',
-      entity: 'store_order',
-      entityId: orderId,
-      title: 'Количество позиции отчёта-отгрузки',
-      details: { packagingId, qty },
+    await tx(async client => {
+      await editableOrder(client, orderId);
+      const { rows: [item] } = await client.query(
+        'select qty from store_order_items where order_id=$1 and packaging_id=$2 for update', [orderId, packagingId]);
+      if (!item) throw new ApiError(404, 'Позиции нет в этом заказе');
+      if (Number(item.qty) === qty) return;
+      await client.query('update store_order_items set qty=$3 where order_id=$1 and packaging_id=$2', [orderId, packagingId, qty]);
+      await client.query('update store_orders set updated_at=now(), updated_by=$2 where id=$1', [orderId, req.user?.id ?? null]);
+      await auditTx(client, req.user, { action: 'update', entity: 'store_order', entityId: orderId,
+        title: 'Количество позиции отчёта-отгрузки', details: { packagingId, before: item.qty, after: qty } });
     });
     res.json({ ok: true, orderId, packagingId, qty });
   })
@@ -344,13 +356,16 @@ ordersRouter.get(
 /** Подтверждение: движения writeoff по средней себестоимости. Повтор на дату/магазин запрещён. */
 ordersRouter.post(
   '/delivery-writeoff',
+  accountingAccess('delivery'),
   wrap(async (req, res) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
+    const key = req.get('Idempotency-Key');
+    if (config.pilot && !key) throw new ApiError(400, 'Для списания нужен ключ операции. Обновите страницу');
     const result = await postDeliveryWriteoff(
       writeoffDate(raw.date),
       writeoffStore(raw.storeId),
       req.user,
-      typeof raw.note === 'string' ? raw.note.slice(0, 500) : ''
+      typeof raw.note === 'string' ? raw.note.slice(0, 500) : '', tx, key
     );
     res.status(201).json(result);
   })

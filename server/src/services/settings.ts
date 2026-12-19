@@ -9,6 +9,7 @@
  * секунд: переключатель в интерфейсе действует сразу, без перезапуска сервиса.
  */
 import * as net from 'net';
+import { config } from '../config';
 import { pool } from '../db';
 import { ApiError } from '../http';
 import type { Actor } from './audit';
@@ -203,7 +204,10 @@ export interface ProductionSettings {
 }
 
 /** Реквизиты из живых документов: фактуры RE, блоки получателя WFC, бланк Otpremnica. */
-export const PRODUCTION_DEFAULTS: ProductionSettings = {
+export const PRODUCTION_DEFAULTS: ProductionSettings = config.pilot ? {
+  name: 'Учебный цех', legalName: 'Учебный цех', address: 'Тестовая, 1', siteAddress: '',
+  pib: '000000000', mb: '00000000', gln: '', phone: '', email: '', accounts: [], note: 'Тест',
+} : {
   name: 'Mix Markt Gastro',
   legalName: 'MIX MARKT GASTRO DOO SMEDEREVO-SKOBALJ',
   address: 'Karađorđeva 5, 11322 Smederevo',

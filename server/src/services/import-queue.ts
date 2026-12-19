@@ -45,6 +45,7 @@ export const OUTAGE_PAUSE_MS = 10 * 60_000;
 
 /** Поставить воркер в очередь (не блокирует HTTP-запрос). Повторные вызовы схлопываются. */
 export function kickImportQueue(delayMs = 50): void {
+  if (!config.jobs.importQueue) return;
   if (running) {
     pendingKick = true;
     return;

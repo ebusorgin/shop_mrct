@@ -59,6 +59,25 @@ export function createApp(): express.Express {
   app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
   app.use(cors());
 
+  // Рабочие снимки счетов не попадают в каталог статики Angular.
+  const scans = path.join(__dirname, 'assets', 'invoices');
+  app.use('/invoices', requireAuth, requireOffice,
+    express.static(fs.existsSync(scans) ? scans : path.resolve(__dirname, '../assets/invoices'), {
+      index: false, redirect: false, setHeaders: res => res.setHeader('Cache-Control', 'private, no-store'),
+    }),
+    (_req, res) => res.sendStatus(404));
+
+  const disabled: express.RequestHandler = (_req, res) => {
+    res.status(403).json({ error: 'Функция отключена в этом окружении' });
+  };
+  if (!config.jobs.importQueue) app.use('/api/import/jobs', disabled);
+  if (!config.jobs.push) app.use('/api/push', disabled);
+  if (config.pilot) {
+    app.use(['/api/ai', '/api/qoder', '/api/health/cli', '/api/settings/gpt',
+      '/api/settings/google-sheet', '/api/settings/sheet', '/api/import/parse',
+      '/api/import/parse-cli'], disabled);
+  }
+
   app.use('/api/import', importLimiter);
   app.use('/api/ai', aiLimiter);
 
@@ -72,6 +91,10 @@ export function createApp(): express.Express {
   // /api/health — для watchdog деплоя: строго 200 и сразу, без запуска qodercli
   // (раньше spawn мог ждать до 10 с и «подвешивать» проверку готовности).
   app.get('/api/health', (_req, res) => {
+    if (config.pilot) {
+      res.json({ ok: true, service: 'mixmarkt-crm', environment: 'pilot', build: process.env.MIX_BUILD });
+      return;
+    }
     res.json({ ok: true, service: 'mixmarkt-crm' });
   });
   // версия qodercli видна снаружи: регрессии CLI ломают чтение фото в «Умном приходе».

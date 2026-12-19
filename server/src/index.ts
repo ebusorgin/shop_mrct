@@ -16,12 +16,16 @@ import { logger } from './services/logger';
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 async function main(): Promise<void> {
+  if (config.pilot && (process.env.LISTEN_PID !== String(process.pid) || process.env.LISTEN_FDS !== '1')) {
+    throw new Error('Для стенда требуется сокет systemd');
+  }
   await initDb();
   await ensureAdminUser();
   await purgeExpiredSessions();
   // отдельная база для Google-таблицы — вспомогательное хранилище:
   // без неё CRM работает, а вкладка «Синхронизация Excel» покажет ошибку
   await initSheetsDb().catch((e: unknown) => {
+    if (config.pilot) throw e;
     logger.error({ err: e }, '[sheets] отдельная база недоступна');
   });
   const app = createApp();
@@ -29,15 +33,18 @@ async function main(): Promise<void> {
   // живой лог «что делает сервер» для офисных страниц (разбор накладной и т.п.)
   attachLogWs(server);
   // чат с Qoder: поток «мыслей», текста и инструментов вместо опроса по HTTP
-  attachQoderWs(server);
+  if (!config.pilot) attachQoderWs(server);
+  else server.on('upgrade', (req, socket) => {
+    if (req.url?.split('?')[0] !== '/api/ws/log') socket.destroy();
+  });
   // фоновый «Умный приход»: вернуть прерванные задания и начать разбор из очереди
-  await startImportQueue().catch((e: unknown) => {
+  if (config.jobs.importQueue) await startImportQueue().catch((e: unknown) => {
     logger.error({ err: e }, '[import-jobs] очередь не запущена');
   });
   // Otpremnica фиксируется в 23:59 дня доставки (настройка: app_settings.documents.issueTime)
-  startDocumentScheduler();
+  if (config.jobs.documents) startDocumentScheduler();
   // автоопрос Google-таблицы: история изменений и уведомления без ручного синка
-  startSheetWatcher();
+  if (config.jobs.sheetWatcher) startSheetWatcher();
 
   // ------- корректная остановка (PM2 stop/restart, systemctl stop) -------
   // Идемпотентно: SIGTERM и SIGINT могут прийти подряд, повторный вызов ничего не делает.
@@ -80,6 +87,10 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
+  if (config.pilot) {
+    server.listen({ fd: 3 }, () => logger.info({ jobs: config.jobs }, 'Тестовый стенд запущен'));
+    return;
+  }
   server.listen(config.port, config.host, () => {
     logger.info(`MIX markt CRM API: http://${config.host}:${config.port}/api`);
   });

@@ -1,4 +1,5 @@
 import { Pool, PoolClient } from 'pg';
+import './config';
 import { logger } from './services/logger';
 
 /** Целое из env с проверкой: мусор в переменной не должен ломать пул. */

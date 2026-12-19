@@ -101,7 +101,7 @@ export class ApiService {
     Object.entries(params).forEach(([k, v]) => (hp = hp.set(k, v)));
     return this.http.get<M.Movement[]>(`${this.base}/stock/movements`, { params: hp });
   }
-  adjust(body: { productId: number; delta: number; comment?: string }): Observable<unknown> {
+  adjust(body: { productId: number; delta: number; comment?: string; expectedQty?: number }): Observable<unknown> {
     return this.http.post(`${this.base}/stock/adjustments`, body);
   }
 
@@ -111,8 +111,8 @@ export class ApiService {
   createWaybill(body: unknown): Observable<{ id: number }> {
     return this.http.post<{ id: number }>(`${this.base}/waybills`, body);
   }
-  reverseWaybill$(id: number): Observable<{ ok: boolean; productsRecalculated: number }> {
-    return this.http.post<{ ok: boolean; productsRecalculated: number }>(`${this.base}/waybills/${id}/reverse`, {});
+  reverseWaybill$(id: number, reason?: string): Observable<{ ok: boolean; productsRecalculated: number }> {
+    return this.http.post<{ ok: boolean; productsRecalculated: number }>(`${this.base}/waybills/${id}/reverse`, { reason });
   }
 
   // ---- импорт накладных из файлов (GPT) ----
@@ -481,11 +481,11 @@ export class ApiService {
     return this.http.get<M.DeliveryWriteoffPreview>(`${this.base}/orders/delivery-writeoff/preview`, { params });
   }
   /** Провести ручное списание склада по доставке. */
-  deliveryWriteoff$(date: string, storeId?: number | null): Observable<M.DeliveryWriteoffResult> {
+  deliveryWriteoff$(date: string, storeId: number | null, commandKey: string): Observable<M.DeliveryWriteoffResult> {
     return this.http.post<M.DeliveryWriteoffResult>(`${this.base}/orders/delivery-writeoff`, {
       date,
       storeId: storeId ?? null,
-    });
+    }, { headers: { 'Idempotency-Key': commandKey } });
   }
 
   /** История заказов своего магазина (только магазин). */
@@ -625,6 +625,18 @@ export class ApiService {
     return this.http.post<M.GoogleSheet>(`${this.base}/settings/google-sheet/sync`, {});
   }
   /** Импорт истории заказов магазинов из сохранённых листов в архив заказов. */
+  compareOrders$(date: string, token?: string): Observable<M.OrderHistoryResult> {
+    return this.http.post<M.OrderHistoryResult>(`${this.base}/orders/history`, { date, token });
+  }
+
+  orderConflicts$(): Observable<M.OrderConflict[]> {
+    return this.http.get<M.OrderConflict[]>(`${this.base}/orders/history/conflicts`);
+  }
+
+  keepOrder$(id: string, reason: string) {
+    return this.http.post(`${this.base}/orders/history/conflicts/${id}/keep`, { reason });
+  }
+
   syncOrderHistory$(): Observable<M.OrderHistoryResult> {
     return this.http.post<M.OrderHistoryResult>(`${this.base}/settings/google-sheet/order-history`, {});
   }

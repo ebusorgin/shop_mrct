@@ -13,6 +13,7 @@
  * Ограничение CRM, важное для всех графиков продаж: цены, себестоимость и вес
  * фасовки берутся текущие, снимков цен нет — изменение цены пересчитывает историю.
  */
+import { config } from '../config';
 import { pool } from '../db';
 import { currencySettings } from './settings';
 import { canonName, previousPeriod, salesMeasures, type SalesMeasure } from './sales-report';
@@ -497,6 +498,25 @@ const reasonLabel = (code: string): string => DOC_TYPE_LABEL[code] ?? code;
 
 /** Возраст остатков: партии прихода, из которых ещё не всё списано (FIFO, как в сроках годности). */
 async function agingRows(): Promise<{ category: string; bucket: string; qty: number; value: number; items: number }[]> {
+  if (config.pilot) {
+    const { rows } = await pool.query(`
+      with base as (
+        select product_id, received_on as d, qty_left as qty, qty_left*unit_cost as amount
+          from stock_lots where status='active' and qty_left>0 and location_code='central'
+        union all
+        select s.product_id,null,s.qty-coalesce(sum(b.qty_left),0),
+               s.qty*s.avg_cost-coalesce(sum(b.qty_left*b.unit_cost),0)
+          from stock s left join stock_lots b on b.product_id=s.product_id and b.status='active' and b.location_code='central'
+         group by s.product_id,s.qty,s.avg_cost having s.qty>coalesce(sum(b.qty_left),0)
+      )
+      select coalesce(c.name,'Без категории') category,
+        case when d is null then 'Не сверено' when d>stock_day then 'Будущий приход'
+             when d>=stock_day-7 then '0–7' when d>=stock_day-30 then '8–30' when d>=stock_day-60 then '31–60' else '60+' end bucket,
+        sum(qty)::float8 qty, sum(amount)::float8 value, count(distinct product_id)::int items
+      from base join materials m on m.id=product_id left join material_categories c on c.id=m.category_id
+      cross join (select (now() at time zone 'Europe/Belgrade')::date as stock_day) t group by 1,2 order by 1,2`);
+    return rows;
+  }
   const { rows } = await pool.query<{ category: string; bucket: string; qty: number; value: number; items: number }>(
     `with r as (
        select i.product_id, w.doc_date as d, coalesce(sum(i.qty), 0)::numeric as q
@@ -1021,7 +1041,7 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
     byCategoryMap.set(s.category, row);
   }
 
-  const agingOrder = ['0–7', '8–30', '31–60', '60+'];
+  const agingOrder = ['0–7', '8–30', '31–60', '60+', ...(config.pilot ? ['Не сверено','Будущий приход'] : [])];
   const agingTotals = new Map(agingOrder.map((label) => [label, { value: 0, qty: 0, items: 0 }]));
   const agingByCategory = new Map<string, number[]>();
   for (const row of aging) {
@@ -1229,15 +1249,15 @@ async function loadPurchases(from: string, to: string): Promise<PurchaseRows> {
               coalesce(nullif(c.name, ''), 'Без категории') as category,
               to_char(w.doc_date, 'YYYY-MM') as key,
               coalesce(sum(i.qty * i.price), 0)::float8 as spend,
-              coalesce(sum(i.qty), 0)::float8 as qty,
+              coalesce(sum(coalesce(i.stock_qty,i.qty)), 0)::float8 as qty,
               count(distinct w.id)::int as docs,
-              coalesce(sum(i.qty * i.price) / nullif(sum(i.qty), 0), 0)::float8 as price
+              coalesce(sum(i.qty * i.price) / nullif(sum(coalesce(i.stock_qty,i.qty)), 0), 0)::float8 as price
          from waybill_items i
          join waybills w on w.id = i.waybill_id and w.status <> 'reversed'
          join materials m on m.id = i.product_id
          join units u on u.id = m.unit_id
          left join material_categories c on c.id = m.category_id
-        where w.doc_date between $1::date and $2::date
+        where w.doc_date between $1::date and $2::date and m.unit_id=coalesce(i.stock_unit_id,i.unit_id)
         group by 1, 2, 3, 4, 5
         order by m.id, key`,
       [from, to]

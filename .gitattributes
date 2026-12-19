@@ -1,0 +1,6 @@
+deploy/pilot/*.sh text eol=lf
+deploy/pilot/*.service text eol=lf
+deploy/pilot/*.socket text eol=lf
+deploy/pilot/*.timer text eol=lf
+deploy/pilot/*.conf text eol=lf
+server/sql/migrations/*.sql text eol=lf

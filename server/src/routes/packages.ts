@@ -1,3 +1,5 @@
+import { config } from '../config';
+import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, reqInt, reqNum, wrap } from '../http';
@@ -168,6 +170,7 @@ packagesRouter.delete(
 /** Правка тары: название, вид и цена за штуку (пересчитывает себестоимость остатка). */
 packagesRouter.patch(
   '/:id',
+  accountingAccess('price'),
   wrap(async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id тары');
@@ -179,7 +182,7 @@ packagesRouter.patch(
     if (!hasName && !hasKind && !hasPrice) throw new ApiError(400, 'Нечего сохранять');
     await tx(async (client) => {
       const { rows } = await client.query(
-        'select name, kind, avg_cost::float8 as avg_cost from packages where id = $1',
+        'select name, kind, avg_cost::float8 as avg_cost from packages where id = $1 for update',
         [id]
       );
       if (!rows.length) throw new ApiError(404, 'Тара не найдена');
@@ -217,7 +220,7 @@ packagesRouter.patch(
         entity: 'stock',
         entityId: id,
         title: `Тара «${name}»`,
-        details: { name, kind, avgCost },
+        details: { before: cur, after: { name, kind, avgCost } },
       });
     });
     res.json({ ok: true });
@@ -253,6 +256,7 @@ packagesRouter.get(
 /** Приход, списание или корректировка тары. */
 packagesRouter.post(
   '/movements',
+  accountingAccess(body => body.type === 'receipt' ? 'receive' : body.type === 'writeoff' ? 'approveLoss' : 'count'),
   wrap(async (req, res) => {
     const packageId = reqInt(req.body, 'packageId');
     const type = String(req.body.type ?? '');
@@ -269,11 +273,12 @@ packagesRouter.post(
       throw new ApiError(400, 'Цена за штуку не может быть отрицательной');
     }
     const comment = typeof req.body.comment === 'string' ? req.body.comment.trim() : '';
+    if (config.pilot && type !== 'receipt' && !comment) throw new ApiError(400, 'Укажите причину изменения остатка тары');
     const delta = type === 'writeoff' ? -qty : qty;
     const movementType = type as PackageMovementType;
 
     await tx(async (client) => {
-      const { rows } = await client.query('select name from packages where id = $1', [packageId]);
+      const { rows } = await client.query('select name,qty::float8 as qty from packages where id = $1 for update', [packageId]);
       if (!rows.length) throw new ApiError(404, 'Тара не найдена');
       await applyPackageMovement(client, {
         packageId,
@@ -288,7 +293,7 @@ packagesRouter.post(
         entity: 'stock',
         entityId: packageId,
         title: `Тара «${rows[0].name}»`,
-        details: { type: movementType, qty, unitCost },
+        details: { type: movementType, qty, unitCost, comment, before: rows[0].qty, after: rows[0].qty + delta },
       });
     });
     res.json({ ok: true });

@@ -60,15 +60,16 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
         <hr class="hr" />
         <table class="tbl">
           <tr><th>Продукт</th><th class="num">Остаток партии</th><th>Дата прихода</th><th>Истекает</th><th class="num">Дней</th><th>Статус</th><th></th></tr>
-          @for (r of shelf(); track r.productId + r.receiptDate) {
+          @for (r of shelf(); track r.lotId ?? (r.productId + r.receiptDate)) {
             <tr>
               <td><b>{{ r.name }}</b></td>
               <td class="num">{{ fmtQty(r.qty, r.unitCode) }}</td>
               <td class="nw muted">{{ r.receiptDate }}</td>
-              <td class="nw">{{ r.expiryDate }}</td>
-              <td class="num" [class.red]="r.expiryDays < 0">{{ r.expiryDays }}</td>
+              <td class="nw">{{ r.expiryDate ?? 'неизвестен' }}</td>
+              <td class="num" [class.red]="r.expiryDays != null && r.expiryDays < 0">{{ r.expiryDays ?? '—' }}</td>
               <td>
                 @if (r.status === 'expired') { <span class="badge red">просрочен</span> }
+                @else if (r.status === 'unknown') { <span class="badge gray">нужно уточнить срок</span> }
                 @else { <span class="badge amber">скоро · {{ r.expiryDays }} дн.</span> }
               </td>
               <td style="white-space:nowrap">

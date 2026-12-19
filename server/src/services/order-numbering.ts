@@ -14,6 +14,7 @@
  * прежний вид «год-id» в отчёте.
  */
 import type { PoolClient } from 'pg';
+import { lockDeliveryDate } from './accounting-guards';
 import { tx } from '../db';
 
 /** Следующий номер для года: атомарный upsert строки счётчика. */
@@ -42,6 +43,7 @@ async function nextDocNo(client: PoolClient, year: number): Promise<number> {
  */
 export async function ensureDeliveryDocNumbers(deliveryDate: string): Promise<number> {
   return tx(async (client) => {
+    await lockDeliveryDate(client, deliveryDate);
     const issued = await client.query(
       'select 1 from order_documents where delivery_date = $1::date limit 1',
       [deliveryDate]

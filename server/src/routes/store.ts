@@ -12,7 +12,8 @@
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, wrap } from '../http';
-import { audit } from '../services/audit';
+import { auditTx } from '../services/audit';
+import { assertOpenOrder } from '../services/accounting-guards';
 import { requireStore } from '../services/auth';
 import { orderArchive } from '../services/order-archive';
 import { orderReport } from '../services/order-report';
@@ -199,11 +200,12 @@ storeRouter.put(
     const ids = items.map((item) => item.packagingId);
     await ensureOrderableSkus(ids);
 
-    const { rows: existing } = await pool.query(
-      'select 1 from store_orders where store_id = $1 and delivery_date = $2',
-      [storeId, deliveryDate]
-    );
-    const orderId = await tx(async (client) => {
+    await tx(async (client) => {
+      await assertOpenOrder(client, deliveryDate, storeId);
+      const { rows: [existing] } = await client.query(
+        `select o.comment, (select jsonb_agg(jsonb_build_object('packagingId',i.packaging_id,'qty',i.qty)
+            order by i.packaging_id) from store_order_items i where i.order_id=o.id) items
+          from store_orders o where store_id=$1 and delivery_date=$2`, [storeId, deliveryDate]);
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment, created_by, updated_by)
          values ($1, $2, $3, $4, $4)
@@ -223,19 +225,12 @@ storeRouter.put(
           [id, item.packagingId, item.qty]
         );
       }
-      return id;
-    });
-
-    await audit(req.user, {
-      action: existing.length ? 'update' : 'create',
-      entity: 'store_order',
-      entityId: orderId,
-      title: `Заказ магазина на ${deliveryDate}`,
-      details: {
-        deliveryDate,
-        positions: items.length,
-        packages: items.reduce((sum, item) => sum + item.qty, 0),
-      },
+      await auditTx(client, req.user, {
+        action: existing ? 'update' : 'create', entity: 'store_order', entityId: id,
+        title: `Заказ магазина на ${deliveryDate}`,
+        details: { deliveryDate, storeId, before: existing ?? null, after: { comment, items },
+          positions: items.length, packages: items.reduce((sum, item) => sum + item.qty, 0) },
+      });
     });
 
     res.json({

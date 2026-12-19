@@ -4,6 +4,7 @@
  * ставка PDV задаётся параметром отчёта (по умолчанию 20 %).
  * storeId = null — документы по всем магазинам, у которых есть заказ на дату.
  */
+import { config } from '../config';
 import { pool } from '../db';
 import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
@@ -66,6 +67,7 @@ export interface ReportLine {
 }
 
 export interface ReportDoc {
+  draft?: boolean;
   /** id заказа магазина — по нему сохраняется ручной порядок строк. */
   orderId: number;
   /** Магазин документа (для фильтра в шапке отчёта). */
@@ -217,9 +219,9 @@ export async function orderReport(
   await ensureDeliveryDocNumbers(deliveryDate);
   const supplier = reportSupplier(await productionSettings());
   const issued = await loadIssuedDocuments(deliveryDate, storeId);
-  if (issued.length) {
-    return { documents: issued.map((d) => renderIssuedDocument(d, priceMode, lang, includeCost)) };
-  }
+  const fixed = issued.map(d => renderIssuedDocument(d, priceMode, lang, includeCost));
+  if (fixed.length && (!config.pilot || storeId != null)) return { documents: fixed };
+  const issuedStores = new Set(issued.map(d => d.storeId));
   const { rows } = await pool.query<ReportRow>(
     `select o.id as "orderId",
             o.doc_no as "docNo",
@@ -262,9 +264,11 @@ export async function orderReport(
 
   const docs = new Map<number, ReportDoc>();
   for (const r of rows) {
+    if (issuedStores.has(r.storeId)) continue;
     let doc = docs.get(r.orderId);
     if (!doc) {
       doc = {
+        draft: config.pilot,
         orderId: r.orderId,
         storeId: r.storeId,
         // Номер — год и порядковый номер внутри года (2027-1, 2027-2…);
@@ -347,5 +351,7 @@ export async function orderReport(
     }
   }
 
-  return { documents: [...docs.values()] };
+  const documents = [...fixed, ...docs.values()];
+  if (fixed.length) documents.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
+  return { documents };
 }

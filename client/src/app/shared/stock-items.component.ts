@@ -1,3 +1,5 @@
+import { AuthService } from '../core/auth.service';
+import { isPilot } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -15,6 +17,9 @@ type CatSel = number | 'all' | 'none';
 
 /** Позиция номенклатуры с текущим остатком склада. */
 interface ItemRow extends RawProductRef {
+  uncovered: number;
+  hasLots: boolean;
+  missing: boolean;
   qty: number;
   avgCost: number;
   low: boolean;
@@ -111,6 +116,11 @@ interface ItemRow extends RawProductRef {
 
       <section class="main">
         <div class="tools">
+          @if (pilot && reconcile()) {
+            <a class="btn sm" routerLink="/stock" [queryParams]="{tab:'items'}">Весь склад</a>
+          } @else if (pilot && mismatches()) {
+            <a class="btn sm" routerLink="/stock" [queryParams]="{tab:'items',reconcile:-1}">Сверить партии · {{ mismatches() }}</a>
+          }
           <input type="search" placeholder="🔍 поиск по названию…" [ngModel]="q()" (ngModelChange)="onSearch($event)" />
           <label class="low-t">
             <input type="checkbox" [ngModel]="onlyLow()" (ngModelChange)="onLow($event)" /> только заканчивающиеся
@@ -148,13 +158,25 @@ interface ItemRow extends RawProductRef {
                 }
               </td>
               <td data-l="ед."><span class="unit">{{ p.unitCode || '—' }}</span></td>
-              <td class="num" data-l="остаток" [class.red]="p.low">{{ fmtQty(p.qty, p.unitCode || '') }}</td>
+              <td class="num" data-l="остаток" [class.red]="p.low">
+                @if (pilot && p.missing) { <span class="muted">нет записи</span> }
+                @else { {{ fmtQty(p.qty, p.unitCode || '') }} }
+                @if (pilot && p.uncovered) {
+                  <br><small class="badge amber">{{ p.uncovered > 0 ? 'без партии' : 'избыток в партиях' }}
+                    {{ fmtQty(p.uncovered > 0 ? p.uncovered : -p.uncovered, p.unitCode || '') }}</small>
+                  @if (reconcile()) {
+                    <br><small>В партиях {{ fmtQty(p.qty - p.uncovered, p.unitCode || '') }} · расход заблокирован</small>
+                  }
+                }
+              </td>
               <td class="num muted" data-l="мин.">{{ p.minStock && p.minStock > 0 ? fmtQty(p.minStock, p.unitCode || '') : '—' }}</td>
               <td class="num muted" data-l="себест.">{{ fmtCost(p.avgCost, p.unitCode || '') }}</td>
               <td class="num" data-l="сумма">{{ fmtMoney(p.qty * p.avgCost) }}</td>
               <td class="num muted" data-l="срок">{{ p.shelfLifeDays ? p.shelfLifeDays + ' дн.' : '—' }}</td>
               <td class="acts no-l">
-                <button type="button" class="btn sm" (click)="$event.stopPropagation(); startAdjust(p)" title="Корректировать остаток">корр.</button>
+                @if (!pilot || (auth.isAdmin() && !p.hasLots)) {
+                  <button type="button" class="btn sm" (click)="$event.stopPropagation(); startAdjust(p)" title="Корректировать остаток">корр.</button>
+                }
                 <button type="button" class="btn sm" (click)="$event.stopPropagation(); showMovements(p.name)" title="История движений">история</button>
                 <button type="button" class="btn sm" (click)="$event.stopPropagation(); openCard(p, 'edit')" title="Редактировать позицию">✎</button>
               </td>
@@ -200,7 +222,7 @@ interface ItemRow extends RawProductRef {
         </p>
         <div modalFooter>
           <button class="btn" (click)="cancelAdjust()">Отмена</button>
-          <button class="btn primary" [disabled]="adjustQty === null || adjustQty === a.qty" (click)="doAdjust()">Провести</button>
+          <button class="btn primary" [disabled]="adjustQty === null || adjustQty === a.qty || (pilot && !adjustComment.trim())" (click)="doAdjust()">Провести</button>
         </div>
       </app-modal>
     }
@@ -216,6 +238,10 @@ interface ItemRow extends RawProductRef {
   `,
 })
 export class StockItemsComponent implements OnInit {
+  readonly pilot = isPilot;
+  readonly auth = inject(AuthService);
+  readonly reconcile = signal<number | null>(null);
+  readonly mismatches = computed(() => [...this.stock().values()].filter(s => s.uncovered).length);
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -287,6 +313,11 @@ export class StockItemsComponent implements OnInit {
     // переход с панели «заканчивающиеся» несёт ?low=1
     this.route.queryParams.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((p) => {
       this.onlyLow.set(p['low'] === '1');
+      this.reconcile.set(this.pilot && p['reconcile'] ? Number(p['reconcile']) : null);
+      if (this.reconcile()) {
+        this.selected.set('all');
+        this.q.set('');
+      }
     });
   }
 
@@ -331,8 +362,9 @@ export class StockItemsComponent implements OnInit {
         const st = stock.get(p.id);
         const qty = st?.qty ?? 0;
         const min = p.minStock ?? 0;
-        return { ...p, qty, avgCost: st?.avgCost ?? 0, low: min > 0 && qty < min };
+        return { ...p, qty, uncovered: st?.uncovered ?? 0, hasLots: !!st?.hasLots, missing: !st, avgCost: st?.avgCost ?? 0, low: min > 0 && qty < min };
       })
+      .filter(p => this.reconcile() === -1 ? !!p.uncovered : !this.reconcile() || p.id === this.reconcile())
       .filter((p) => !this.onlyLow() || p.low)
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   });
@@ -388,7 +420,7 @@ export class StockItemsComponent implements OnInit {
     const delta = this.adjustQty - r.qty;
     if (delta === 0) { this.msg.set('Остаток не изменился'); return; }
     this.err.set('');
-    this.api.adjust({ productId: r.id, delta, comment: this.adjustComment || 'инвентаризация' }).subscribe({
+    this.api.adjust({ productId: r.id, delta, expectedQty: r.qty, comment: this.adjustComment || 'инвентаризация' }).subscribe({
       next: () => {
         this.adjusting.set(null);
         this.msg.set(`Корректировка «${r.name}» на ${delta > 0 ? '+' : ''}${trim(delta)} ${r.unitCode ?? ''} проведена ✓`);

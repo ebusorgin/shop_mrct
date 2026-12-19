@@ -1,3 +1,5 @@
+import { config } from '../config';
+import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, reqNum, reqStr, wrap } from '../http';
@@ -17,7 +19,10 @@ stockRouter.get(
              u.code as "unitCode",
              s.qty::float8 as qty, s.avg_cost::float8 as "avgCost",
              p.min_stock::float8 as "minStock",
-             (s.qty < p.min_stock) as low
+             (s.qty < p.min_stock) as low,
+             (s.qty - coalesce((select sum(l.qty_left) from stock_lots l
+               where l.product_id=s.product_id and l.status='active'),0))::float8 as uncovered,
+             exists(select 1 from stock_lots l where l.product_id=s.product_id and l.status='active') as "hasLots"
         from stock s
         join materials p on p.id = s.product_id
         join material_categories pc on pc.id = p.category_id
@@ -89,12 +94,27 @@ stockRouter.get(
 /** Ручная корректировка (инвентаризация): delta в базовых единицах (со знаком). */
 stockRouter.post(
   '/adjustments',
+  accountingAccess('count'),
   wrap(async (req, res) => {
     const productId = reqNum(req.body, 'productId');
     const delta = reqNum(req.body, 'delta');
     const comment = typeof req.body.comment === 'string' ? req.body.comment : '';
     if (delta === 0) throw new ApiError(400, 'Delta не может быть 0');
+    if (config.pilot && !comment.trim()) throw new ApiError(400, 'Укажите причину корректировки');
     await tx(async (client) => {
+      const { rows: [old] } = await client.query('select qty::float8 as qty, avg_cost::float8 cost from stock where product_id=$1 for update', [productId]);
+      if (config.pilot) {
+        const { rows: [lots] } = await client.query(
+          "select count(*)::int n, coalesce(sum(qty_left),0)::float8 qty from stock_lots where product_id=$1 and status='active'",
+          [productId]);
+        if (req.body.expectedQty != null && reqNum(req.body, 'expectedQty') !== (old?.qty ?? 0)) {
+          throw new ApiError(409, 'Остаток изменился после начала пересчёта. Обновите данные');
+        }
+        if (delta > 0 && !(old?.cost > 0)) throw new ApiError(409, 'Нет учётной цены. Оформите приход для этого материала');
+        if (lots.n) {
+          throw new ApiError(409, `Корректировка без партии запрещена. Расхождение с партиями ${(old?.qty ?? 0) - lots.qty}. Откройте сверку склада`);
+        }
+      }
       await applyMovement(client, {
         productId,
         type: 'adjustment',
@@ -109,7 +129,7 @@ stockRouter.post(
         entity: 'stock',
         entityId: productId,
         title: `Склад: «${rows[0]?.name ?? '#' + productId}»`,
-        details: { delta, comment: comment || 'ручная корректировка' },
+        details: { before: old?.qty ?? 0, after: (old?.qty ?? 0) + delta, delta, comment: comment || 'ручная корректировка' },
       });
     });
     res.json({ ok: true });

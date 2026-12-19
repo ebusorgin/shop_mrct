@@ -9,11 +9,14 @@
  * «шт» — по числу штук в упаковке. Остаток дроби округляется вверх: позиция
  * заказа хранится в целых упаковках.
  */
+import { config } from '../config';
+import { compareAndImport, type ImportOptions } from './order-comparison';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { savedGoogleSheet, summaryStart, type GoogleSheetTab } from './google-sheet';
 
 export interface OrderHistoryResult {
+  comparison?: Awaited<ReturnType<typeof compareAndImport>>;
   from: string | null;
   to: string | null;
   dates: number;
@@ -133,7 +136,7 @@ interface PendingOrder {
   items: Map<number, number>;
 }
 
-export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHistoryResult> {
+export async function importOrderHistory(onlyDates?: string[], options: ImportOptions = {}): Promise<OrderHistoryResult> {
   const sheet = await savedGoogleSheet();
   if (!sheet) {
     throw new ApiError(400, 'Google-таблица ещё не скачана — сначала нажмите «Синхронизировать»');
@@ -220,7 +223,8 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
     for (const [packagingId, qty] of order.items) order.items.set(packagingId, Math.min(999, qty));
   }
 
-  await tx(async (client) => {
+  const comparison = config.pilot ? await compareAndImport(orders, options) : undefined;
+  if (!config.pilot) await tx(async (client) => {
     for (const order of orders) {
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment)
@@ -244,6 +248,7 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
 
   const dates = [...new Set(orders.map((order) => order.date))].sort();
   return {
+    comparison,
     from: dates[0] ?? null,
     to: dates[dates.length - 1] ?? null,
     dates: dates.length,

@@ -505,7 +505,7 @@ settingsRouter.get(
       defaults: GPT_DEFAULTS,
       currency: await currencySettings(),
       openai: { keyConfigured: Boolean(config.openaiKey), model: config.openaiModel },
-      proxy: { ...target, reachable: await tcpProbe(target.host, target.port) },
+      proxy: { ...target, reachable: !config.pilot && await tcpProbe(target.host, target.port) },
     });
   })
 );

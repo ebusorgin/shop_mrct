@@ -7,6 +7,8 @@
  *
  * Склад и заказы не затрагиваются: это только фиксация вида документа.
  */
+import { config } from '../config';
+import { lockDeliveryDate } from './accounting-guards';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { auditTx, type Actor } from './audit';
@@ -113,6 +115,7 @@ export async function issueOrderDocument(input: {
   overrides?: Record<number, { price: number; cost: number }>;
 }): Promise<boolean> {
   return tx(async (client) => {
+    await lockDeliveryDate(client, input.deliveryDate);
     const exists = await client.query(
       'select 1 from order_documents where delivery_date = $1::date and store_id = $2',
       [input.deliveryDate, input.storeId]
@@ -311,6 +314,7 @@ export async function updateIssuedDocument(input: {
   if (!reason) throw new ApiError(400, 'Укажите причину правки — она попадёт в журнал');
   if (!input.changes.length) throw new ApiError(400, 'Нет строк для правки');
   return tx(async (client) => {
+    await lockDeliveryDate(client, input.deliveryDate);
     const { rows } = await client.query<{ id: number; lines: IssuedLine[]; vat_rate: number; doc_no: number | null; doc_year: number | null }>(
       `select id, lines, vat_rate::float8 as vat_rate, doc_no, doc_year
          from order_documents
@@ -355,6 +359,10 @@ export async function updateIssuedDocument(input: {
       net = round2(net + lineNet);
       vat = round2(vat + round2((lineNet * Number(doc.vat_rate)) / 100));
     }
+    if (config.pilot) await client.query(
+      `insert into pilot_document_revisions(document_id, before_document, reason, changed_by, changed_login)
+       select d.id, to_jsonb(d), $2, $3, $4 from order_documents d where d.id=$1`,
+      [doc.id, reason, input.actor?.id ?? null, input.actor?.login ?? 'system']);
     await client.query(
       `update order_documents
           set lines = $2::jsonb, net = $3, vat = $4, gross = $5,

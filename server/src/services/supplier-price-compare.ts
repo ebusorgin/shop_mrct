@@ -79,7 +79,7 @@ export async function supplierPriceCompare(input: {
   const { rows: aggs } = await pool.query<AggRow>(`
     select i.product_id as material_id, m.name, u.code as unit, u.dimension as dim,
            coalesce(c.name, 'Без категории') as category, w.supplier,
-           sum(i.qty)::float8 as qty, sum(i.qty * i.price)::float8 as net,
+           sum(coalesce(i.stock_qty,i.qty))::float8 as qty, sum(i.qty * i.price)::float8 as net,
            to_char(min(w.doc_date), 'YYYY-MM-DD') as first,
            to_char(max(w.doc_date), 'YYYY-MM-DD') as last
       from waybill_items i
@@ -87,7 +87,7 @@ export async function supplierPriceCompare(input: {
       join materials m on m.id = i.product_id
       join units u on u.id = m.unit_id
       left join material_categories c on c.id = m.category_id
-     where w.status <> 'reversed' and w.doc_date between $1::date and $2::date
+     where w.status <> 'reversed' and coalesce(i.stock_unit_id,i.unit_id)=m.unit_id and w.doc_date between $1::date and $2::date
        and ($3::text is null or c.name = $3::text)
      group by i.product_id, m.name, u.code, u.dimension, c.name, w.supplier`,
     [input.from, input.to, input.category ?? null]
@@ -95,10 +95,11 @@ export async function supplierPriceCompare(input: {
   const { rows: lasts } = await pool.query<LastRow>(`
     select distinct on (i.product_id, w.supplier)
            i.product_id as material_id, w.supplier,
-           to_char(w.doc_date, 'YYYY-MM-DD') as d, i.price::float8 as p
+           to_char(w.doc_date, 'YYYY-MM-DD') as d, coalesce(i.stock_unit_cost,i.price)::float8 as p
       from waybill_items i
       join waybills w on w.id = i.waybill_id
-     where w.status <> 'reversed' and w.doc_date between $1::date and $2::date
+      join materials m on m.id=i.product_id
+     where w.status <> 'reversed' and coalesce(i.stock_unit_id,i.unit_id)=m.unit_id and w.doc_date between $1::date and $2::date
      order by i.product_id, w.supplier, w.doc_date desc, w.id desc, i.id desc`,
     [input.from, input.to]
   );

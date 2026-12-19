@@ -2,6 +2,9 @@ import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, injec
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { OrderComparisonComponent } from './order-comparison.component';
+import { AuthService } from '../core/auth.service';
+import { isPilot } from '../core/environment';
 import { ApiService } from '../core/api.service';
 import { fmtDateTime, fmtMoney, fmtQty, fmtReportQty, httpErr } from '../core/format';
 import { ArchiveOrder, ArchiveOrderItem, DeliveryWriteoffRecord, OrderArchive, UpcomingDelivery } from '../core/models';
@@ -46,12 +49,14 @@ interface ItemGroup {
 @Component({
   selector: 'app-orders',
   standalone: true,
-  imports: [FormsModule, RouterLink, DeliveryWriteoffComponent],
+  imports: [FormsModule, RouterLink, DeliveryWriteoffComponent, OrderComparisonComponent],
   templateUrl: './orders.component.html',
   styleUrl: './orders.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class OrdersComponent implements OnInit {
+  readonly pilot = isPilot;
+  readonly auth = inject(AuthService);
   private api = inject(ApiService);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);

@@ -62,6 +62,8 @@ export interface ProductSupplier {
 }
 
 export interface StockRow {
+  uncovered?: number;
+  hasLots?: boolean;
   productId: number;
   name: string;
   categoryId: number;
@@ -277,6 +279,10 @@ export interface ImportJobDetail {
 }
 
 export interface WaybillItem {
+  stockQty?: number | null;
+  stockUnitId?: number | null;
+  conversionFactor?: number | null;
+  lots?: { id: number; supplierBatch: string | null; expiresOn: string | null; status: string; qtyLeft: number }[];
   id?: number;
   productId: number;
   productName?: string;
@@ -410,6 +416,7 @@ export interface ReportLine {
 
 /** Документ отчёта по заказу одного магазина за дату доставки. */
 export interface ReportDoc {
+  draft?: boolean;
   /** id заказа магазина — к нему привязан сохранённый порядок строк. */
   orderId: number;
   /** Магазин документа (фильтр в шапке). */
@@ -513,6 +520,7 @@ export interface ArchiveOrderItem {
 
 /** Сохранённый заказ в архиве: магазин, состав и итоги. */
 export interface ArchiveOrder {
+  issued?: boolean;
   id: number;
   deliveryDate: string;
   storeId: number;
@@ -625,16 +633,17 @@ export interface DiagramData {
 
 /** Партия (приход) с истекающим сроком: остаток раскладывается по приходам FIFO. */
 export interface NearExpiryRow {
+  lotId: number | null;
   productId: number;
   name: string;
   unitCode: string;
   /** остаток именно этой партии на складе (в базовой единице) */
   qty: number;
   receiptDate: string;
-  expiryDate: string;
+  expiryDate: string | null;
   /** дней до истечения: отрицательное — уже просрочено */
-  expiryDays: number;
-  status: 'expired' | 'soon';
+  expiryDays: number | null;
+  status: 'expired' | 'soon' | 'unknown';
 }
 
 export interface Dashboard {
@@ -969,7 +978,22 @@ export interface GoogleSheet {
 }
 
 /** Итог импорта истории заказов из сохранённых листов Google-таблицы. */
+export interface OrderDifference {
+  date: string;
+  storeId: number;
+  before: { packagingId: number; qty: number }[];
+  proposed: { packagingId: number; qty: number }[];
+  reason: string | null;
+}
+
+export interface OrderConflict extends OrderDifference {
+  id: string;
+  login: string;
+  createdAt: string;
+}
+
 export interface OrderHistoryResult {
+  comparison?: { changes: OrderDifference[]; token: string; applied: number };
   from: string | null;
   to: string | null;
   dates: number;
@@ -1227,6 +1251,7 @@ export interface SupplierAnalytics {
 /** ---------- Ручное списание склада по доставке ---------- */
 
 export interface DeliveryWriteoffLine {
+  uncovered?: number;
   productId: number;
   name: string;
   unitCode: string;

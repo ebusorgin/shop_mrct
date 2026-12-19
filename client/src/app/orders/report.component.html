@@ -221,6 +221,7 @@
           @if (doc.issuedAt) {
             <span class="badge blue" [title]="'Цены и состав зафиксированы ' + stamp(doc.issuedAt)">зафиксирован</span>
           }
+          @if (doc.draft) { <span class="badge amber">черновик</span> }
           @if (doc.editedAt) {
             <span class="badge amber" [title]="doc.editReason || 'Правка выписанного документа'">
               изменён {{ stamp(doc.editedAt) }} · {{ doc.editedLogin }}
@@ -250,7 +251,7 @@
         </div>
       </section>
 
-      <h2 class="doc-title">Otpremnica</h2>
+      <h2 class="doc-title">Otpremnica{{ doc.draft ? ' · NACRT' : '' }}</h2>
 
       <table class="doc-table">
         <colgroup>

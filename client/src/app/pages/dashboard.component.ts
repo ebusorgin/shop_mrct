@@ -94,8 +94,12 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
                     <td class="num" data-l="остаток">{{ fmtQty(r.qty, r.unitCode) }}</td>
                     <td class="nw muted" data-l="приход">{{ r.receiptDate }}</td>
                     <td data-l="истекает" class="nw">
-                      {{ r.expiryDate }}
-                      <span class="badge amber">{{ r.expiryDays }} дн.</span>
+                      @if (r.status === 'unknown') {
+                        срок неизвестен <span class="badge gray">нужно уточнить</span>
+                      } @else {
+                        {{ r.expiryDate }}
+                        <span class="badge amber">{{ r.expiryDays }} дн.</span>
+                      }
                     </td>
                   </tr>
                 } @empty { <tr class="empty"><td colspan="4">Партий, истекающих в ближайшие дни, нет 👍</td></tr> }
@@ -178,7 +182,7 @@ export class DashboardComponent implements OnInit {
    * На панели показываем только то, что ещё можно успеть продать/использовать:
    * просроченные партии — отдельным счётчиком, их разбор ведётся на странице «Сроки годности».
    */
-  soonRows = computed(() => (this.d()?.nearExpiry ?? []).filter((r) => r.status === 'soon').slice(0, 6));
+  soonRows = computed(() => (this.d()?.nearExpiry ?? []).filter((r) => r.status !== 'expired').slice(0, 6));
   /** «всё спокойно» — когда нет ни низких остатков, ни истекающих партий */
   calm = computed(() => this.lowCount() === 0 && this.expiryCount() === 0);
   lowCount = computed(() => (this.d()?.lowStock ?? []).length);

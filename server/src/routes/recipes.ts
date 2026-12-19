@@ -1,3 +1,4 @@
+import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, wrap } from '../http';
@@ -220,6 +221,7 @@ const toNum = (v: unknown): number => {
 /** Сохранение рецептуры: поля, состав и фасовки одной транзакцией. */
 recipesRouter.put(
   '/:id',
+  accountingAccess('price'),
   wrap(async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Некорректный id рецептуры');
@@ -362,7 +364,7 @@ recipesRouter.put(
       }
 
       const { rows: existingRows } = await client.query(
-        'select id from product_skus where product_id = $1',
+        'select id,price,cost_price from product_skus where product_id = $1 order by id for update',
         [id]
       );
       const existing = new Set<number>(existingRows.map((r) => Number(r.id)));
@@ -413,7 +415,8 @@ recipesRouter.put(
         entity: 'product',
         entityId: id,
         title: `Рецептура · ${name}`,
-        details: { nodes: nodes.length, skus: skus.length },
+        details: { nodes: nodes.length, skus: skus.length, before: existingRows,
+          after: (await client.query('select id,price,cost_price from product_skus where product_id=$1 order by id', [id])).rows },
       });
     });
 

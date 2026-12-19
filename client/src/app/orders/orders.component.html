@@ -9,6 +9,10 @@
   <button type="button" class="btn" (click)="load()" [disabled]="loading()">Обновить</button>
 </div>
 
+@if (pilot && !storeMode && auth.isAdmin()) {
+  <app-order-comparison [date]="selectedDate()" (changed)="load()" />
+}
+
 @if (loading()) {
   <section class="panel"><p class="muted state" role="status">Загружаем заказы…</p></section>
 } @else if (err()) {
@@ -148,6 +152,11 @@
                     <div class="spacer"></div>
                   }
                   <div class="oc-meta">
+                    @if (pilot) {
+                      <span class="badge" [class.blue]="o.issued" [class.amber]="!o.issued">
+                        {{ o.issued ? 'по документу' : 'черновик' }}
+                      </span>
+                    }
                     {{ o.positions }} {{ plural(o.positions, 'позиция', 'позиции', 'позиций') }} ·
                     {{ o.packages }} уп.
                     @if (o.weightG > 0) { · {{ fmtQty(o.weightG, 'г') }} }

@@ -1,3 +1,5 @@
+import { AuthService } from '../core/auth.service';
+import { isPilot } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -174,6 +176,8 @@ function deltaPp(current: number | null, previous: number | null): number | null
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ReportsComponent {
+  readonly pilot = isPilot;
+  readonly auth = inject(AuthService);
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);

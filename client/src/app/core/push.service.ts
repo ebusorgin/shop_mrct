@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { isPilot } from './environment';
 import { firstValueFrom } from 'rxjs';
 import { ApiService } from './api.service';
 import { NotificationItem } from './models';
@@ -27,6 +28,7 @@ export class PushService {
   private readonly api = inject(ApiService);
 
   readonly supported =
+    !isPilot &&
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
     'PushManager' in window &&

@@ -2,7 +2,23 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 
 // .env лежит в корне сервера (рядом с src/)
-dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
+if (process.env.MIX_ENV !== 'pilot') dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
+
+const pilot = process.env.MIX_ENV === 'pilot';
+// До создания пулов. Стенд работает только с заранее подготовленным локальным кластером.
+if (pilot && (process.env.PGHOST !== '/run/mixpilot-db' || process.env.PGPORT !== '5544' ||
+    process.env.PGUSER !== 'mixpilot' || process.env.PGDATABASE !== 'mixpilot_crm' ||
+    process.env.PG_SHEETS_DATABASE !== 'mixpilot_sheets')) {
+  throw new Error('Старт отменён: неверное подключение к БД стенда');
+}
+if (!pilot && process.env.PGUSER === 'mixpilot') throw new Error('Для стенда требуется MIX_ENV=pilot');
+
+function enabled(key: string): boolean {
+  const value = process.env[key];
+  if (value === undefined) return !pilot;
+  if (value !== 'true' && value !== 'false') throw new Error(`Ожидается true или false в ${key}`);
+  return value === 'true';
+}
 
 /** TRUST_PROXY: пусто/false — не доверять, 1/2/… — число прокси, true — доверять всем. */
 function parseTrustProxy(): boolean | number | string {
@@ -22,20 +38,27 @@ function parseCookieSecure(): boolean | 'auto' {
 }
 
 export const config = {
+  pilot,
+  jobs: {
+    importQueue: enabled('IMPORT_QUEUE_ENABLED') && !pilot,
+    documents: enabled('DOCUMENT_SCHEDULER_ENABLED'),
+    sheetWatcher: enabled('SHEET_WATCHER_ENABLED') && !pilot,
+    push: enabled('PUSH_ENABLED') && !pilot,
+  },
   port: Number(process.env.PORT ?? 4000),
   // интерфейс прослушивания: за nginx на сервере — 127.0.0.1, для доступа по LAN — 0.0.0.0 (по умолчанию)
   host: process.env.HOST ?? '0.0.0.0',
   // Доверие X-Forwarded-For: 1 — один TLS-прокси перед приложением. Без прокси оставить пустым.
   trustProxy: parseTrustProxy(),
   // Secure у cookie сессии: true/false — принудительно, 'auto' — по HTTPS-запросу.
-  cookieSecure: parseCookieSecure(),
+  cookieSecure: pilot ? true : parseCookieSecure(),
   allowNegativeStock: (process.env.ALLOW_NEGATIVE_STOCK ?? 'false') === 'true',
   sqlFile: path.resolve(__dirname, '..', 'sql', 'init.sql'),
   // каталог версионированных миграций (применяются после init.sql, см. src/init-db.ts);
   // сборка копирует весь sql/ вместе с подкаталогами: cpSync('sql','dist/sql',{recursive:true})
   migrationsDir: path.resolve(__dirname, '..', 'sql', 'migrations'),
   // GPT-парсинг входящих накладных (ключ только на сервере!)
-  openaiKey: process.env.OPENAI_API_KEY ?? '',
+  openaiKey: pilot ? '' : process.env.OPENAI_API_KEY ?? '',
   openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
   uploadsDir: path.resolve(__dirname, '..', 'uploads', 'waybills'),
   // ключ сервисного аккаунта Google для чтения таблицы «Микс Маркт Гастро»

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, HostListener, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { ApiService } from '../core/api.service';
 import { DeliveryWriteoffPreview, DeliveryWriteoffResult } from '../core/models';
@@ -25,7 +26,7 @@ function when(iso: string): string {
 @Component({
   selector: 'app-delivery-writeoff',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="wo-back" (click)="close()">
@@ -85,23 +86,29 @@ function when(iso: string): string {
               </div>
               @for (l of p.lines; track l.productId) {
                 <div class="wo-row" [class.short]="!l.enough">
-                  <span class="wo-name">{{ l.name }}</span>
+                  <span class="wo-name">{{ l.name }}
+                    @if (l.uncovered) {
+                      <br><a routerLink="/stock" [queryParams]="{tab:'items', reconcile:l.productId}" (click)="close()">
+                        Сверить расхождение {{ fmtQty(l.uncovered, l.unitCode) }}
+                      </a>
+                    }
+                  </span>
                   <span>{{ fmtQty(l.qty, l.unitCode) }}</span>
                   <span>{{ fmtQty(l.stockQty, l.unitCode) }}</span>
-                  <span class="r">{{ rsd(l.cost) }}</span>
+                  <span class="r">{{ l.enough ? rsd(l.cost) : '—' }}</span>
                 </div>
               }
             </div>
 
             <div class="wo-total">
               <span>Позиций: {{ p.lines.length }}</span>
-              <span>Оценка по средней: <b>{{ rsd(p.totalCost) }}</b></span>
+              <span>Оценка по партиям <b>{{ p.shortages ? '—' : rsd(p.totalCost) }}</b></span>
             </div>
 
             @if (p.shortages) {
               <p class="wo-note bad" role="alert">
-                Не хватает остатка по {{ p.shortages }} {{ p.shortages === 1 ? 'позиции' : 'позициям' }} — списание недоступно.
-                Сначала оформите приход на склад, затем повторите.
+                Требуется проверка по {{ p.shortages }} {{ p.shortages === 1 ? 'позиции' : 'позициям' }} — списание недоступно.
+                Сверьте партии и доступный остаток перед проведением.
               </p>
             } @else {
               <p class="wo-note">
@@ -163,6 +170,8 @@ function when(iso: string): string {
 })
 export class DeliveryWriteoffComponent implements OnInit {
   private api = inject(ApiService);
+  // Сохраняем ключ до закрытия формы, в том числе после сетевого сбоя.
+  private readonly commandKey = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
 
   readonly date = input.required<string>();
   readonly storeId = input<number | null>(null);
@@ -217,7 +226,7 @@ export class DeliveryWriteoffComponent implements OnInit {
     if (!p || !p.canPost || this.posting()) return;
     this.posting.set(true);
     this.err.set('');
-    this.api.deliveryWriteoff$(this.date(), this.storeId()).subscribe({
+    this.api.deliveryWriteoff$(this.date(), this.storeId(), this.commandKey).subscribe({
       next: (r) => {
         this.posting.set(false);
         this.result.set(r);

@@ -31,7 +31,7 @@ async function nextDocNo(client: PoolClient, year: number): Promise<number> {
       [year]
     );
     const candidate = Number(rows[0].last_no);
-    if (!config.pilot) return candidate;
+    if (!config.batch) return candidate;
     // Старые документы без doc_no уже печатались как год-ID. Они сохраняют
     // прежний номер, даже если счётчик за этот год дошёл до их ID позже.
     const occupied = await client.query(`
@@ -77,7 +77,7 @@ export async function numberDeliveryTx(client:PoolClient,deliveryDate:string):Pr
       [deliveryDate]
     );
     if (issued.rows.length) {
-      if (!config.pilot) return 0;
+      if (!config.batch) return 0;
       // На уже выписанной дате добавляем только отсутствующие номера новых
       // заказов. Сохранённые номера и старые слепки остаются неизменными.
       const { rows: late } = await client.query<{id:number}>(`

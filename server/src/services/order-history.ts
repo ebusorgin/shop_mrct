@@ -122,10 +122,10 @@ function toPackQty(
   sheetUnit: string
 ): number | null {
   const spelling = (sheetUnit ?? '').toLowerCase().replace(/\s+/g, '');
-  const unit = config.pilot ? spelling.replace(/\.$/,'') : spelling;
+  const unit = config.batch ? spelling.replace(/\.$/,'') : spelling;
   const qtyBase = packaging && packaging.qtyBase > 0 ? packaging.qtyBase : 0;
 
-  const byPack = config.pilot
+  const byPack = config.batch
     ? /^(порц|порци|порция|порции|порций|уп|упак|упаковка|упаковки|упаковок)$/
     : /^(порц|порци|порция|порции|уп|упак|упаковка|упаковки|упак\.)/;
   if (byPack.test(unit)) return amount;
@@ -139,7 +139,7 @@ function toPackQty(
     if (/^(мл|ml)$/.test(unit) && packaging?.dimension === 'volume') return amount / qtyBase;
   }
 
-  if (config.pilot && spelling) return null;
+  if (config.batch && spelling) return null;
   if (!packaging || !(packaging.qtyBase > 0)) return amount;
   if (packaging.priceBasis === 'portion') return amount;
   if (packaging.dimension === 'count') return amount / packaging.qtyBase;
@@ -216,7 +216,7 @@ export async function importOrderHistory(onlyDates?: string[], options: ImportOp
     for (let row = header.row + 1; row < end; row++) {
       const packagingId = tab.links[row];
       if (packagingId == null || !packagingQty.has(packagingId)) {
-        if (config.pilot && columns.some(({ col }) => String(tab.rows[row]?.[col] ?? '').trim()))
+        if (config.batch && columns.some(({ col }) => String(tab.rows[row]?.[col] ?? '').trim()))
           issues.push({ date, row: row + 1, reason: 'Нет привязки к фасовке' });
         continue;
       }
@@ -225,7 +225,7 @@ export async function importOrderHistory(onlyDates?: string[], options: ImportOp
       for (const { col, storeId } of columns) {
         const input = String(tab.rows[row]?.[col] ?? '').trim();
         if (!input) continue;
-        const amount = config.pilot ? parsePilotAmount(input) : parseAmount(input);
+        const amount = config.batch ? parsePilotAmount(input) : parseAmount(input);
         const key = `${storeId}|${date}`;
         let order = pending.get(key);
         if (!order) {
@@ -233,14 +233,14 @@ export async function importOrderHistory(onlyDates?: string[], options: ImportOp
           pending.set(key, order);
         }
         if (amount == null) {
-          if (config.pilot) {
+          if (config.batch) {
             order.invalid.add(packagingId);
             const reason = /^[-−]\d/.test(input) ? 'Отрицательное количество' : 'Не распознано количество';
             issues.push({ date, row: row + 1, reason: `${reason} (магазин №${storeId})` });
           }
           continue;
         }
-        if (config.pilot && amount > 0 && !packaging?.available) {
+        if (config.batch && amount > 0 && !packaging?.available) {
           order.invalid.add(packagingId);
           issues.push({date,row:row+1,reason:`Фасовка №${packagingId} недоступна для заказа (магазин №${storeId})`});
           continue;
@@ -252,9 +252,9 @@ export async function importOrderHistory(onlyDates?: string[], options: ImportOp
           continue;
         }
         const roundedQty = amount === 0 ? 0 : Math.max(1, Math.ceil(packs - 1e-9));
-        const qty = config.pilot ? roundedQty : Math.min(999, roundedQty);
+        const qty = config.batch ? roundedQty : Math.min(999, roundedQty);
         const total = (order.items.get(packagingId) ?? 0) + qty;
-        if (config.pilot && (!Number.isSafeInteger(total) || total > 999)) {
+        if (config.batch && (!Number.isSafeInteger(total) || total > 999)) {
           order.invalid.add(packagingId);
           issues.push({ date, row: row + 1, reason: `Больше 999 упаковок одной фасовки (магазин №${storeId})` });
           continue;
@@ -276,13 +276,13 @@ export async function importOrderHistory(onlyDates?: string[], options: ImportOp
   for (const order of orders) {
     positions += order.items.size;
     for (const cell of order.cells) if (Math.abs(cell.rounding) > 1e-6) rounded++;
-    if (!config.pilot) {
+    if (!config.batch) {
       for (const [packagingId, qty] of order.items) order.items.set(packagingId, Math.min(999, qty));
     }
   }
 
-  const comparison = config.pilot ? { ...await compareAndImport(orders, options), issues } : undefined;
-  if (!config.pilot) await tx(async (client) => {
+  const comparison = config.batch ? { ...await compareAndImport(orders, options), issues } : undefined;
+  if (!config.batch) await tx(async (client) => {
     for (const order of orders) {
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment)

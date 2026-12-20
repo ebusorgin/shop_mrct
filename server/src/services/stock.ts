@@ -55,7 +55,7 @@ export async function applyMovement(client: PoolClient, m: MoveInput): Promise<v
     throw new ApiError(409, `Недостаточно сырья на складе (продукт #${m.productId}): есть ${oldQty}, нужно ${-m.delta}`);
   }
 
-  if (config.pilot && (m.lotId != null || (m.type === 'receipt' && m.unitCost !== undefined))) {
+  if (config.batch && (m.lotId != null || (m.type === 'receipt' && m.unitCost !== undefined))) {
     // Сохраняем также стоимость ещё не разобранной части старого остатка.
     await client.query(`update stock set
       avg_cost=case when qty+$2::numeric=0 then 0
@@ -137,7 +137,7 @@ async function selectLots(client: PoolClient, productId: number, qty: number,
     select qty::float8 qty, avg_cost::float8 cost from stock where product_id=$1 ${lock ? 'for update' : ''}`, [productId]);
   if (!stock && lock) throw new ApiError(404, 'Материал не найден на складе');
   const stockQty = stock?.qty ?? 0;
-  const pilot = config.pilot;
+  const pilot = config.batch;
   const { rows } = await client.query(`
     with locked as materialized (
       select l.id, l.qty_left, l.unit_cost, l.received_on, l.expires_on,
@@ -186,7 +186,7 @@ export async function writeoffFifo(
 ): Promise<{ cost: number; takes: FifoTake[] }> {
   const plan = await selectLots(client, m.productId, m.qty, m.at, true);
   if (plan.uncovered) throw new ApiError(409, `Расхождение с партиями ${plan.uncovered}. Требуется сверка склада`);
-  if (!plan.enough && (config.pilot || !config.allowNegativeStock)) {
+  if (!plan.enough && (config.batch || !config.allowNegativeStock)) {
     throw new ApiError(409, `Недостаточно доступного сырья. Есть ${plan.available}, нужно ${m.qty}`);
   }
   for (const part of plan.takes) {

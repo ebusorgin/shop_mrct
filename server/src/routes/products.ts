@@ -284,7 +284,7 @@ productsRouter.patch(
         'name, category_id, unit_id, min_stock, shelf_life_days, active, g_per_pcs::float8 as g_per_pcs, ml_per_pcs::float8 as ml_per_pcs, g_per_ml::float8 as g_per_ml';
       const { rows: before } = await client.query(`select ${snapCols} from materials where id = $1 for update`, [id]);
       if (!before.length) throw new ApiError(404, 'Продукт не найден');
-      if (config.pilot) {
+      if (config.batch) {
         if (req.body.unitId !== undefined && Number(req.body.unitId) !== before[0].unit_id &&
             (await client.query('select 1 from movements where product_id=$1 limit 1', [id])).rowCount) {
           throw new ApiError(409, 'Нельзя сменить складскую единицу после первого движения');
@@ -331,7 +331,7 @@ productsRouter.delete(
 
     const result = await tx(async (client) => {
       const { rows: prod } = await client.query('select name from materials where id = $1 for update', [id]);
-      if (config.pilot) await assertEmpty(client, id);
+      if (config.batch) await assertEmpty(client, id);
       const title = `Продукт «${prod[0]?.name ?? '#' + id}»`;
       // Текущий остаток на складе (в базовых единицах).
       const stockRes = await client.query(

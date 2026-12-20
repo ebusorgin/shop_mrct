@@ -6,12 +6,12 @@ import { ApiError } from '../http';
 // Одна блокировка на дату, даже когда в таблице списаний ещё нет строк.
 // Общая для выписки, проведения и всех трёх способов изменения заказа.
 export async function lockDeliveryDate(c: PoolClient, date: string) {
-  if (config.pilot) await c.query(
+  if (config.batch) await c.query(
     "select pg_advisory_xact_lock(71001, $1::date - date '2000-01-01')", [date]);
 }
 
 export async function orderLockReason(c: PoolClient, date: string, storeId: number): Promise<string | null> {
-  if (!config.pilot) return null;
+  if (!config.batch) return null;
   const { rows: [row] } = await c.query(`
     select exists(select 1 from pilot_order_versions v join store_orders o on o.id=v.order_id
                    where v.confirmed and o.delivery_date=$1 and o.store_id=$2) as production,
@@ -38,7 +38,7 @@ const officeActions = {
 type Action = keyof typeof officeActions;
 export function accountingAccess(action: Action | ((body: Record<string, unknown>) => Action)): RequestHandler {
   return (req, res, next) => {
-    if (!config.pilot) return next();
+    if (!config.batch) return next();
     const name = typeof action === 'function' ? action(req.body ?? {}) : action;
     if (req.user && req.user.storeId == null && (req.user.isAdmin || officeActions[name])) return next();
     res.status(403).json({ error: 'Для этого действия недостаточно прав', action: name });

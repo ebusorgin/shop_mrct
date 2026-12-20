@@ -1,4 +1,4 @@
-import { isPilot } from './core/environment';
+import { isBatch } from './core/environment';
 import { Routes } from '@angular/router';
 import { authGuard, adminGuard, officeGuard, storeGuard } from './core/auth.guard';
 import { unsavedChangesGuard } from './core/unsaved.guard';
@@ -48,7 +48,7 @@ export const routes: Routes = [
           // старые адреса конструктора ведут в «Рецептуры»
           { path: 'constructor', pathMatch: 'full', redirectTo: 'recipes' },
           { path: 'constructor/map', pathMatch: 'full', redirectTo: 'recipes' },
-          ...(isPilot ? [{ path:'production',loadComponent:()=>import('./orders/production.component').then(m=>m.ProductionComponent) }] : []),
+          ...(isBatch ? [{ path:'production',loadComponent:()=>import('./orders/production.component').then(m=>m.ProductionComponent) }] : []),
           { path: 'orders', loadComponent: () => import('./orders/orders.component').then((m) => m.OrdersComponent) },
           {
             path: 'orders/report',

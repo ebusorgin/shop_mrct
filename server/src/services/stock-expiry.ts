@@ -15,7 +15,7 @@ export interface NearExpiryRow {
 
 // Полные итоги считаются независимо от лимита подробного списка.
 export async function expiryTotals() {
-  if (!config.pilot) return null;
+  if (!config.batch) return null;
   const { rows: [row] } = await pool.query(`
     with cutoff as (select (now() at time zone 'Europe/Belgrade')::date as local_day),
     lots as (select l.* from stock_lots l where status='active' and qty_left>0 and location_code='central'),
@@ -36,7 +36,7 @@ export async function expiryTotals() {
 }
 
 export async function nearExpiryRows(limit = 200): Promise<NearExpiryRow[]> {
-  if (config.pilot) {
+  if (config.batch) {
     // На стенде известен фактический срок конкретной партии. Пропуски не дополняем нормативом.
     const { rows } = await pool.query<NearExpiryRow>(
       `select l.id::float8 as "lotId", p.id as "productId", p.name, u.code as "unitCode", l.qty_left::float8 as qty,

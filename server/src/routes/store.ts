@@ -72,16 +72,16 @@ async function loadStoreOrder(storeId: number, deliveryDate: string, db:PoolClie
   const { rows } = await db.query<StoreOrderPayload>(
     `select o.id, to_char(o.delivery_date, 'YYYY-MM-DD') as "deliveryDate", o.comment,
             o.updated_at as "updatedAt",
-            ${config.pilot ? `${editVersionSql} as "orderVersion",
+            ${config.batch ? `${editVersionSql} as "orderVersion",
               exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed) confirmed,` : ''}
             coalesce(json_agg(json_build_object('packagingId', i.packaging_id, 'qty', i.qty
-                       ${config.pilot ? `, 'unavailable', not coalesce(s.is_active and not s.archived,false),
+                       ${config.batch ? `, 'unavailable', not coalesce(s.is_active and not s.archived,false),
                         'name',p.name,'qtyBase',s.qty_base,'unitCode',u.code` : ''})
                               order by i.packaging_id)
                      filter (where i.packaging_id is not null), '[]') as items
        from store_orders o
        left join store_order_items i on i.order_id = o.id
-       ${config.pilot ? `left join product_skus s on s.id=i.packaging_id
+       ${config.batch ? `left join product_skus s on s.id=i.packaging_id
         left join products p on p.id=s.product_id left join units u on u.id=p.unit_id` : ''}
       where o.store_id = $1 and o.delivery_date = $2
       group by o.id`,
@@ -92,7 +92,7 @@ async function loadStoreOrder(storeId: number, deliveryDate: string, db:PoolClie
 
 /** Позиции заказа из запроса: фасовка и целое количество упаковок 1…999. */
 function orderItemsInput(value: unknown): { packagingId: number; qty: number }[] {
-  if (!Array.isArray(value) || (!config.pilot && !value.length) || value.length > 500) {
+  if (!Array.isArray(value) || (!config.batch && !value.length) || value.length > 500) {
     throw new ApiError(400, 'Поле «items»: нужен непустой список позиций');
   }
   const seen = new Set<number>();
@@ -228,11 +228,11 @@ storeRouter.put(
     if (!target.open) throw new ApiError(409, 'Срок приёма заказа на эту дату закрыт');
 
     const ids = items.map((item) => item.packagingId);
-    if (!config.pilot) await ensureOrderableSkus(ids);
+    if (!config.batch) await ensureOrderableSkus(ids);
 
     const saved = await tx(async (client) => {
       await assertOpenOrder(client, deliveryDate, storeId);
-      if (config.pilot) {
+      if (config.batch) {
         // Зафиксировать доступность уже заказанных фасовок до принятия решения об удалении.
         await client.query(`select k.id from product_skus k join store_order_items i on k.id=i.packaging_id
           join store_orders o on i.order_id=o.id where o.store_id=$1 and o.delivery_date=$2
@@ -240,7 +240,7 @@ storeRouter.put(
       }
       const existing = await loadStoreOrder(storeId,deliveryDate,client);
       checkEditVersion(raw.orderVersion,existing?.orderVersion,{current:existing});
-      const activeIds = config.pilot ? preserveUnavailable(items,existing,raw.removedUnavailable) : ids;
+      const activeIds = config.batch ? preserveUnavailable(items,existing,raw.removedUnavailable) : ids;
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment, created_by, updated_by)
          values ($1, $2, $3, $4, $4)

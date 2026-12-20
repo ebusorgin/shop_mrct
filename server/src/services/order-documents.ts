@@ -120,7 +120,7 @@ export async function issueOrderDocument(input:IssueInput):Promise<boolean> {
   return tx(client=>issueOrderTx(client,input));
 }
 async function isProduction(client:PoolClient,date:string,store:number) {
-  return config.pilot && !!(await client.query(`select 1 from store_orders o join pilot_order_versions v on o.id=v.order_id
+  return config.batch && !!(await client.query(`select 1 from store_orders o join pilot_order_versions v on o.id=v.order_id
     where o.delivery_date=$1 and o.store_id=$2 and v.confirmed`, [date,store])).rowCount;
 }
 export async function issueOrderTx(client:PoolClient,input:IssueInput,actual?:IssuedLine[]):Promise<boolean> {
@@ -163,7 +163,7 @@ export async function issueOrderTx(client:PoolClient,input:IssueInput,actual?:Is
     if (!rows.length) return false;
 
     const head = rows[0];
-    if (config.pilot) {
+    if (config.batch) {
       const number = await numberShipmentTx(client, input.deliveryDate, head.order_id);
       head.doc_year = number.doc_year;
       head.doc_no = number.doc_no;
@@ -303,7 +303,7 @@ export async function issueDateDocuments(
     account: prod.accounts[0] ?? '',
   };
   // К моменту выписки приём заказов закрыт: фиксируем номера в порядке печати.
-  if (!config.pilot) await ensureDeliveryDocNumbers(deliveryDate);
+  if (!config.batch) await ensureDeliveryDocNumbers(deliveryDate);
   let created = 0;
   for (const storeId of await storesWithOrders(deliveryDate)) {
     const ok = await issueOrderDocument({ deliveryDate, storeId, supplier, vatRate: 20, actor, overrides });
@@ -381,7 +381,7 @@ export async function updateIssuedDocument(input: {
       net = round2(net + lineNet);
       vat = round2(vat + round2((lineNet * Number(doc.vat_rate)) / 100));
     }
-    if (config.pilot) await client.query(
+    if (config.batch) await client.query(
       `insert into pilot_document_revisions(document_id, before_document, reason, changed_by, changed_login)
        select d.id, to_jsonb(d), $2, $3, $4 from order_documents d where d.id=$1`,
       [doc.id, reason, input.actor?.id ?? null, input.actor?.login ?? 'system']);

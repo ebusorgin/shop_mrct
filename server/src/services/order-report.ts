@@ -237,7 +237,7 @@ export async function orderReport(
   const supplier = reportSupplier(await productionSettings());
   const issued = await loadIssuedDocuments(deliveryDate, storeId);
   const fixed = issued.map(d => renderIssuedDocument(d, priceMode, lang, includeCost));
-  if (fixed.length && (!config.pilot || storeId != null)) return { documents: fixed };
+  if (fixed.length && (!config.batch || storeId != null)) return { documents: fixed };
   const issuedStores = new Set(issued.map(d => d.storeId));
   const { rows } = await pool.query<ReportRow>(
     `select o.id as "orderId",
@@ -272,7 +272,7 @@ export async function orderReport(
        left join product_catalogs pc on pc.id = tc.catalog_id
        join units u on u.id = tc.unit_id
       where o.delivery_date = $1::date
-        ${config.pilot ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
+        ${config.batch ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
         and ($2::int is null or o.store_id = $2)
       order by s.code,
                coalesce(array_position(o.line_order, i.packaging_id), 2147483647),
@@ -286,7 +286,7 @@ export async function orderReport(
     let doc = docs.get(r.orderId);
     if (!doc) {
       doc = {
-        draft: config.pilot,
+        draft: config.batch,
         orderId: r.orderId,
         storeId: r.storeId,
         // Номер — год и порядковый номер внутри года (2027-1, 2027-2…);
@@ -294,7 +294,7 @@ export async function orderReport(
         number: `${r.docYear ?? r.deliveryDate.slice(0, 4)}-${r.docNo ?? r.orderId}`,
         deliveryDate: r.deliveryDate,
         savedAt: r.savedAt,
-        ...(config.pilot ? { orderVersion:r.orderVersion } : {}),
+        ...(config.batch ? { orderVersion:r.orderVersion } : {}),
         supplier,
         buyer: {
           name: r.storeName,
@@ -372,7 +372,7 @@ export async function orderReport(
 
   const documents = [...fixed, ...docs.values()];
   if (fixed.length) documents.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
-  if (config.pilot) {
+  if (config.batch) {
     // Подтверждённый заказ не подменяем черновиком. Для кабинета магазина
     // выборка ограничена ровно той же точкой, что и документы.
     const { rows: pending } = await pool.query<{store_id:number}>(`

@@ -1,4 +1,4 @@
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -142,7 +142,7 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare' | 'finished';
   `,
 })
 export class StockComponent implements OnInit {
-  readonly pilot = isPilot;
+  readonly pilot = isBatch;
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -156,7 +156,7 @@ export class StockComponent implements OnInit {
     { id: 'items', label: 'Остатки и номенклатура', icon: '📦' },
     { id: 'tare', label: 'Тара', icon: '🧰' },
     { id: 'shelf', label: 'Сроки годности', icon: '⏳' },
-    ...(isPilot ? [{ id: 'finished', label: 'Готовая продукция', icon: '🏭' }] : []),
+    ...(isBatch ? [{ id: 'finished', label: 'Готовая продукция', icon: '🏭' }] : []),
     { id: 'journal', label: 'Журнал движений', icon: '📜' },
   ];
 

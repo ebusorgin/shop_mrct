@@ -242,7 +242,7 @@ recipesRouter.put(
       throw new ApiError(400, 'Некорректный каталог');
     }
     const portionQty = body.portionQty == null || body.portionQty === '' ? 0 : toNum(body.portionQty);
-    if (config.pilot && !(portionQty>0)) throw new ApiError(400,'Укажите положительный выход');
+    if (config.batch && !(portionQty>0)) throw new ApiError(400,'Укажите положительный выход');
     if (!(portionQty >= 0)) throw new ApiError(400, 'Выход не может быть отрицательным');
     const unitRaw = body.unitId;
     const unitId = unitRaw == null || unitRaw === '' ? null : Number(unitRaw);
@@ -310,7 +310,7 @@ recipesRouter.put(
       const qty = toNum(n.qty);
       if (!(qty > 0)) throw new ApiError(400, 'Количество компонента должно быть больше 0');
       const lossPct = n.lossPct == null || n.lossPct === '' ? 0 : toNum(n.lossPct);
-      if (config.pilot && lossPct>=100) throw new ApiError(400,'Потери должны быть меньше 100%');
+      if (config.batch && lossPct>=100) throw new ApiError(400,'Потери должны быть меньше 100%');
       if (!(lossPct >= 0 && lossPct <= 100)) throw new ApiError(400, 'Потери должны быть от 0 до 100 %');
       nodes.push({ materialId, subProductId, qty, lossPct });
     }
@@ -337,7 +337,7 @@ recipesRouter.put(
       if (!(price >= 0) || !(costPrice >= 0)) {
         throw new ApiError(400, 'Цена и себестоимость не могут быть отрицательными');
       }
-      if (config.pilot && s.isActive!==false && !s.archived && !(qtyBase>0)) throw new ApiError(400,'У активной фасовки должен быть вес');
+      if (config.batch && s.isActive!==false && !s.archived && !(qtyBase>0)) throw new ApiError(400,'У активной фасовки должен быть вес');
       if (!(qtyBase >= 0)) throw new ApiError(400, 'Размер фасовки не может быть отрицательным');
       const packageIds = Array.isArray(s.packageIds) ? s.packageIds.map((v) => Number(v)) : [];
       if (packageIds.some((v) => !Number.isInteger(v) || v <= 0)) {
@@ -374,7 +374,7 @@ recipesRouter.put(
     }
 
     await tx(async (client) => {
-      if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
+      if (config.batch) await client.query('select pg_advisory_xact_lock(71004,1)');
       const upd = await client.query(
         `update products
             set name = $2, name_en = $3, name_sr = $4, catalog_id = $5, description = $6,
@@ -393,7 +393,7 @@ recipesRouter.put(
         );
       }
 
-      if (config.pilot && nodes.length) await recipeSnapshot(client,id,0);
+      if (config.batch && nodes.length) await recipeSnapshot(client,id,0);
       const { rows: existingRows } = await client.query(
         'select id,price,cost_price from product_skus where product_id = $1 order by id for update',
         [id]

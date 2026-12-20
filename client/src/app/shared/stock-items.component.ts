@@ -1,5 +1,5 @@
 import { AuthService } from '../core/auth.service';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -251,7 +251,7 @@ interface ItemRow extends RawProductRef {
   `,
 })
 export class StockItemsComponent implements OnInit {
-  readonly pilot = isPilot;
+  readonly pilot = isBatch;
   readonly auth = inject(AuthService);
   readonly reconcile = signal<number | null>(null);
   readonly mismatches = computed(() => [...this.stock().values()].filter(s => s.uncovered).length);

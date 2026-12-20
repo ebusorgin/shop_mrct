@@ -5,7 +5,7 @@ import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { PointCard, StatisticsReport, StoreStats } from '../core/models';
 import { fmtMoney, fmtQty, httpErr } from '../core/format';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { PointFormComponent } from '../shared/point-form.component';
 
 /** Дата «ГГГГ-ММ-ДД» -> «ДД.ММ.ГГГГ». */
@@ -535,7 +535,7 @@ interface TrendChartModel {
   ],
 })
 export class PointDetailComponent implements OnInit {
-  readonly pilot = isPilot;
+  readonly pilot = isBatch;
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);

@@ -510,7 +510,7 @@ function singleQty(totals:Quantities) {
 
 /** В пилоте возраст определяет дата получения каждой оставшейся партии. */
 async function agingRows(): Promise<{ category: string; bucket: string; unit?: string; qty: number; value: number; items: number }[]> {
-  if (config.pilot) {
+  if (config.batch) {
     const { rows } = await pool.query(`
       with base as (
         select product_id, received_on as d, qty_left as qty, qty_left*unit_cost as amount
@@ -1056,7 +1056,7 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
     byCategoryMap.set(s.category, row);
   }
 
-  const agingOrder = ['0–7', '8–30', '31–60', '60+', ...(config.pilot ? ['Не сверено','Будущий приход'] : [])];
+  const agingOrder = ['0–7', '8–30', '31–60', '60+', ...(config.batch ? ['Не сверено','Будущий приход'] : [])];
   const agingTotals = new Map(agingOrder.map((label) => [label, { value: 0, qty: 0, items: 0, quantities: {} as Quantities }]));
   const agingByCategory = new Map<string, number[]>();
   for (const row of aging) {
@@ -1396,7 +1396,7 @@ function buildReport(input: BuildInput): ChartsReport {
     costBreakdownNote: breakdown.note,
     costCoverage: breakdown.coverage,
     stock: {
-      asOf: config.pilot ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Belgrade'}).format(new Date()) : iso(new Date()),
+      asOf: config.batch ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Belgrade'}).format(new Date()) : iso(new Date()),
       total: stockTotal,
       quantities: input.quantities,
       totalQty: singleQty(input.quantities),
@@ -1409,7 +1409,7 @@ function buildReport(input: BuildInput): ChartsReport {
       aging: {
         buckets: agingOrder.map((label) => {
           const t = agingTotals.get(label)!;
-          return { label, value: t.value, quantities: t.quantities, qty: config.pilot ? singleQty(t.quantities) : t.qty, items: t.items };
+          return { label, value: t.value, quantities: t.quantities, qty: config.batch ? singleQty(t.quantities) : t.qty, items: t.items };
         }),
         byCategory: [...agingByCategory.entries()]
           .map(([name, values]) => ({ name, values }))

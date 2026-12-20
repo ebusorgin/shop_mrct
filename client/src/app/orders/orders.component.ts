@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { OrderComparisonComponent } from './order-comparison.component';
 import { AuthService } from '../core/auth.service';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { ApiService } from '../core/api.service';
 import { fmtDateTime, fmtMoney, fmtQty, fmtReportQty, httpErr } from '../core/format';
 import { ArchiveOrder, ArchiveOrderItem, DeliveryWriteoffRecord, OrderArchive, UpcomingDelivery } from '../core/models';
@@ -55,7 +55,7 @@ interface ItemGroup {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class OrdersComponent implements OnInit {
-  readonly pilot = isPilot;
+  readonly pilot = isBatch;
   readonly auth = inject(AuthService);
   private api = inject(ApiService);
   private destroyRef = inject(DestroyRef);

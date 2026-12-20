@@ -312,7 +312,7 @@ function buildTopProducts(lines: ProductTrendLine[]): StoreTopProduct[] {
 export async function storeStats(storeId: number): Promise<StoreStats> {
   // Число заказов включает открытые. Для фактических сумм и дат берём
   // документ, в том числе его НДС с округлением каждой строки при выписке.
-  const daily = config.pilot ? `
+  const daily = config.batch ? `
     select o.delivery_date,d.net,d.vat
       from store_orders o left join order_documents d on d.store_id=o.store_id and d.delivery_date=o.delivery_date
      where o.store_id=$1 and (d.id is not null or exists (
@@ -321,8 +321,8 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
       from store_orders o join ${accountingLines()}
      where o.store_id=$1 group by o.delivery_date`;
   const sales = `from store_orders o join ${accountingLines()}
-                 where o.store_id=$1 ${config.pilot ? 'and i.issued' : ''}`;
-  const amount = config.pilot ? `round((${LINE_NET})::numeric,2)` : LINE_NET;
+                 where o.store_id=$1 ${config.batch ? 'and i.issued' : ''}`;
+  const amount = config.batch ? `round((${LINE_NET})::numeric,2)` : LINE_NET;
   const [totals, monthly, trends, recent, users, windows] = await Promise.all([
     pool.query<{
       total: number;

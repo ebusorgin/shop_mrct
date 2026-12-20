@@ -121,7 +121,7 @@ function storeParam(storeId: number | null | undefined): number | null {
 
 /** Момент списания — вечер дня доставки: так движения ложатся в историю, а не на «сегодня». */
 function writeoffAt(date: string): Date | string {
-  if (config.pilot) return date + ' 18:00:00 Europe/Belgrade';
+  if (config.batch) return date + ' 18:00:00 Europe/Belgrade';
   return new Date(`${date}T18:00:00`);
 }
 
@@ -153,7 +153,7 @@ async function loadOrderRows(client: PoolClient, date: string, storeId: number |
        join stores s on s.id = o.store_id
        join ${accountingLines()}
       where o.delivery_date = $1::date
-        ${config.pilot ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
+        ${config.batch ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
         and ($2::int is null or o.store_id = $2)
       order by s.code, o.id, i.pack_name, i.packaging_id`,
     [date, storeId]
@@ -172,7 +172,7 @@ async function buildNeeds(
 ): Promise<{ orders: WriteoffOrder[]; need: Map<number, number> }> {
   const rows = await loadOrderRows(client, date, storeId);
   if (!rows.length) {
-    if (config.pilot) {
+    if (config.batch) {
       const production = await client.query(`
         select 1 from store_orders o join pilot_order_versions v on v.order_id=o.id and v.confirmed
         where o.delivery_date=$1 and ($2::int is null or o.store_id=$2) limit 1`, [date, storeId]);
@@ -289,7 +289,7 @@ export async function deliveryWriteoffPreview(
 ): Promise<WriteoffPreview> {
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
-  if (!config.pilot) await ensureDeliveryDocNumbers(date);
+  if (!config.batch) await ensureDeliveryDocNumbers(date);
   return tx(async client=>{
     await client.query('set transaction isolation level repeatable read read only');
     const records = await loadRecords(client, date);
@@ -298,7 +298,7 @@ export async function deliveryWriteoffPreview(
     const totalCost = round2(lines.reduce((s, l) => s + l.cost, 0));
     const shortages = lines.filter((l) => !l.enough).length;
     const blocked = isBlocked(records, storeId);
-    const version = config.pilot ? await writeoffVersion(client,date,storeId,lines) : undefined;
+    const version = config.batch ? await writeoffVersion(client,date,storeId,lines) : undefined;
     return { date, storeId, orders, lines, totalCost, records, blocked, shortages, version, canPost: !blocked && lines.length > 0 && shortages === 0 };
   });
 }
@@ -330,8 +330,8 @@ export async function postDeliveryWriteoff(
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
   const at = writeoffAt(date);
-  if (!config.pilot) await ensureDeliveryDocNumbers(date);
-  const key = config.pilot ? commandKey : undefined;
+  if (!config.batch) await ensureDeliveryDocNumbers(date);
+  const key = config.batch ? commandKey : undefined;
   if (key !== undefined && !/^[a-zA-Z0-9_.:-]{8,128}$/.test(key)) {
     throw new ApiError(400, 'Некорректный ключ операции');
   }
@@ -349,7 +349,7 @@ export async function postDeliveryWriteoff(
       }
     }
     await lockDeliveryDate(client, date);
-    if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
+    if (config.batch) await client.query('select pg_advisory_xact_lock(71004,1)');
     // конкурентные нажатия: блокируем существующие записи даты
     await client.query('select 1 from store_delivery_writeoffs where delivery_date = $1::date for update', [date]);
     const records = await loadRecords(client, date);
@@ -360,11 +360,11 @@ export async function postDeliveryWriteoff(
     const { orders, need } = await buildNeeds(client, date, storeId);
     const productIds = [...need.keys()].sort((a, b) => a - b);
     await client.query('select 1 from stock where product_id = any($1::int[]) order by product_id for update', [productIds]);
-    if (config.pilot) {
+    if (config.batch) {
       await client.query('select id from stock_lots where product_id=any($1) order by id for update',[productIds]);
     }
     const lines = await productLines(client, need, date);
-    if (config.pilot && expectedVersion!==undefined && expectedVersion!==await writeoffVersion(client,date,storeId,lines))
+    if (config.batch && expectedVersion!==undefined && expectedVersion!==await writeoffVersion(client,date,storeId,lines))
       throw new ApiError(409,'Изменился заказ, состав или остатки. Повторите расчёт',{current:lines});
     if (!lines.length) throw new ApiError(400, 'В заказах нет позиций для списания');
     const mismatch = lines.find(l => l.uncovered);

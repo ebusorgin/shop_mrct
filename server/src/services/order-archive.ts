@@ -51,7 +51,7 @@ export async function orderArchive(storeId: number | null): Promise<OrderArchive
               o.comment,
               o.created_at as "createdAt", o.updated_at as "updatedAt",
               coalesce(bool_or(i.issued),false) as issued,
-              ${config.pilot ? 'exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed) as confirmed,' : ''}
+              ${config.batch ? 'exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed) as confirmed,' : ''}
               coalesce(sum(i.qty), 0)::int as packages,
               count(i.packaging_id)::int as positions,
               coalesce(sum(case when i.code = 'г' then i.qty * i.qty_base else 0 end), 0)::float8 as "weightG",

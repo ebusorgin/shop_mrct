@@ -48,7 +48,7 @@ dashboardRouter.get(
          where w.doc_date >= date_trunc('month',now() at time zone 'Europe/Belgrade')
            and w.doc_date <= (now() at time zone 'Europe/Belgrade')::date and w.status <> 'reversed'`),
       nearExpiryRows(expiryLimit), expiryTotals(),
-      config.pilot ? finishedExpiry(expiryLimit) : Promise.resolve(null),
+      config.batch ? finishedExpiry(expiryLimit) : Promise.resolve(null),
     ]);
     res.json({
       stock: stock.rows[0],

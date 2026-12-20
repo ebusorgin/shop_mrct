@@ -20,7 +20,7 @@ export type Plan = { id:number; date:string; storeId:number; storeName:string; c
 export const editVersionSql = "o.id::text || '/' || extract(epoch from o.updated_at)::text";
 
 export function checkEditVersion(expected: unknown, current: string | undefined, details: unknown) {
-  if (config.pilot && (expected ?? undefined) !== current) {
+  if (config.batch && (expected ?? undefined) !== current) {
     throw new ApiError(409,'Заказ уже изменён. Сверьте актуальные данные перед сохранением', details);
   }
 }
@@ -122,7 +122,7 @@ export async function orderPlan(c:PoolClient,id:number,withRecipe=true,source='o
 
 export async function recordOrderVersion(c:PoolClient,id:number,source:'sheet'|'store'|'office'|'confirm',
     actor:Actor,cells:SourceCell[]=[],snapshot?:Plan) {
-  if (!config.pilot) return;
+  if (!config.batch) return;
   const p = snapshot ?? await orderPlan(c,id,false,source,cells);
   if (p.confirmed) throw new ApiError(409,'Заказ уже передан в производство');
   if (source!=='confirm' && p.versionId && (await c.query(

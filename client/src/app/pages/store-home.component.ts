@@ -7,7 +7,7 @@ import { httpErr } from '../core/format';
 import { ModalComponent } from '../shared/modal.component';
 import { StoreReceiptsComponent } from '../shared/store-receipts.component';
 import { StoreLossesComponent } from '../shared/store-losses.component';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 
 /**
  * Страница магазинного сотрудника: карточка своей точки (сотрудники) и
@@ -87,7 +87,7 @@ import { isPilot } from '../core/environment';
   ],
 })
 export class StoreHomeComponent implements OnInit {
-  readonly pilot=isPilot;
+  readonly pilot=isBatch;
   private api = inject(ApiService);
   private router = inject(Router);
 

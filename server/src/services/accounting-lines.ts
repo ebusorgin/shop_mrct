@@ -12,7 +12,7 @@ export function accountingLines() {
       join products tc on tc.id=pk.product_id join units u on u.id=tc.unit_id
       left join product_catalogs c on c.id=tc.catalog_id
      where i.order_id=o.id
-    ${config.pilot ? `and not exists(select 1 from order_documents d
+    ${config.batch ? `and not exists(select 1 from order_documents d
             where d.store_id=o.store_id and d.delivery_date=o.delivery_date)
       and not exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed)
     union all

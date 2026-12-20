@@ -117,8 +117,8 @@ export function createApp(): express.Express {
   }));
   // страница своего магазина — только для магазинных сотрудников
   app.use('/api/store', storeRouter);
-  if (config.pilot) app.use('/api/receipts', receiptsRouter);
-  if (config.pilot) app.use('/api/losses', lossesRouter);
+  if (config.batch) app.use('/api/receipts', receiptsRouter);
+  if (config.batch) app.use('/api/losses', lossesRouter);
   // офисные разделы: магазинному сотруднику закрыты (он видит только свою точку)
   app.use('/api/meta', requireOffice, metaRouter);
   app.use('/api/products', requireOffice, productsRouter);
@@ -137,7 +137,7 @@ export function createApp(): express.Express {
   // поставщики и накладные, оцифрованные с фото (только чтение)
   app.use('/api/suppliers', requireOffice, suppliersRouter);
   // архив заказов магазинов по датам доставки
-  if (config.pilot) app.use('/api/production',requireOffice,productionRouter);
+  if (config.batch) app.use('/api/production',requireOffice,productionRouter);
   app.use('/api/orders', requireOffice, ordersRouter);
   // отчёты по продажам (отгрузкам) за период; себестоимость видит только офис
   app.use('/api/reports', requireOffice, reportsRouter);

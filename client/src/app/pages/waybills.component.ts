@@ -9,7 +9,7 @@ import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, Im
 import { cents, fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, today, trim } from '../core/format';
 import { currencySymbol } from '../core/currency';
 import { AuthService } from '../core/auth.service';
-import { isPilot } from '../core/environment';
+import { isBatch, isPilot } from '../core/environment';
 
 import type { LotEntry } from '../core/models';
 import { ReceiptPartsComponent } from '../shared/receipt-parts.component';
@@ -681,7 +681,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                 <button class="btn sm" title="Открыть отдельным окном" (click)="openFile(d.id, $event, $index)">📎 лист {{ $index + 2 }}</button>
               }
             }
-            @if (d.status !== 'reversed' && (!pilot || auth.isAdmin())) {
+            @if (d.status !== 'reversed' && (!batch || auth.isAdmin())) {
               <button class="btn sm danger" [disabled]="reversing()" (click)="reverseWaybill(d.id)">
                 {{ reversing() ? 'Отменяем…' : '✕ Отменить приход' }}
               </button>
@@ -692,7 +692,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             @for (i of d.items ?? []; track i.id) {
               <tr>
                 <td>{{ i.productName }}
-                  @if (pilot && i.needsReview) { <small class="badge amber">Нужна сверка единиц</small> }
+                  @if (batch && i.needsReview) { <small class="badge amber">Нужна сверка единиц</small> }
                   @for (lot of i.lots; track lot.id) {
                     <div><small>Партия №{{ lot.id }} {{ lot.supplierBatch }}
                       · {{ lot.expiresOn ? 'годен до ' + lot.expiresOn : lot.expirySource === 'indefinite' ? 'бессрочно' : 'срок неизвестен' }}
@@ -750,7 +750,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             <input class="m-price" type="number" [(ngModel)]="it.price" [placeholder]="'Цена, ' + cur()" aria-label="Цена" />
             <button class="btn sm danger m-del" (click)="removeItem($index)">✕</button>
           </div>
-          @if (pilot) {
+          @if (batch) {
             <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" />
             <hr class="hr" />
           }
@@ -1080,7 +1080,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
               </div>
 
               <div class="rc-match">
-                @if (pilot) {
+                @if (batch) {
                   <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" (changed)="onDraftChange()" />
                 }
                 <div class="rc-match-top">
@@ -1288,6 +1288,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
 })
 export class WaybillsComponent implements OnInit {
   readonly pilot = isPilot;
+  readonly batch = isBatch;
   readonly auth = inject(AuthService);
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
@@ -2840,7 +2841,7 @@ export class WaybillsComponent implements OnInit {
         const countAs = i.countAs ?? (i.qtyForecast ? 'contents' : null);
         return {
           rawName: i.rawName,
-          ...(this.pilot ? { parts:i.parts, supplierBatch:i.supplierBatch, receivedOn:i.receivedOn,
+          ...(this.batch ? { parts:i.parts, supplierBatch:i.supplierBatch, receivedOn:i.receivedOn,
             expiresOn:i.expiresOn, noExpiry:i.noExpiry, held:i.held } : {}),
           supplierCode: i.supplierCode ?? null,
           qty: i.qty,
@@ -2908,8 +2909,8 @@ export class WaybillsComponent implements OnInit {
     }
     this.err.set('');
     this.msg.set('');
-    const reason = this.pilot ? prompt('Укажите причину отмены прихода')?.trim() : undefined;
-    if (this.pilot && !reason) return;
+    const reason = this.batch ? prompt('Укажите причину отмены прихода')?.trim() : undefined;
+    if (this.batch && !reason) return;
     this.reversing.set(true);
     this.api.reverseWaybill$(id, reason).subscribe({
       next: (r) => {

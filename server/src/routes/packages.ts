@@ -273,7 +273,7 @@ packagesRouter.post(
       throw new ApiError(400, 'Цена за штуку не может быть отрицательной');
     }
     const comment = typeof req.body.comment === 'string' ? req.body.comment.trim() : '';
-    if (config.pilot && type !== 'receipt' && !comment) throw new ApiError(400, 'Укажите причину изменения остатка тары');
+    if (config.batch && type !== 'receipt' && !comment) throw new ApiError(400, 'Укажите причину изменения остатка тары');
     const delta = type === 'writeoff' ? -qty : qty;
     const movementType = type as PackageMovementType;
 

@@ -30,7 +30,7 @@ import {
 export const ordersRouter = Router();
 
 // Только сохранённая копия листов, без Google API. На пилоте сравнение обязательно.
-if (config.pilot) {
+if (config.batch) {
   ordersRouter.post('/history', requireAdmin, wrap(async (req, res) => {
     const { date, token } = req.body ?? {};
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ApiError(400, 'Выберите дату');
@@ -309,7 +309,7 @@ ordersRouter.put(
 
     await tx(async client => {
       await editableOrder(client, orderId);
-      const { rows: [item] } = await client.query(config.pilot ?
+      const { rows: [item] } = await client.query(config.batch ?
         `select i.qty,${editVersionSql} as "orderVersion" from store_orders o
            left join store_order_items i on i.order_id=o.id and i.packaging_id=$2
           where o.id=$1 for update of o` :
@@ -366,13 +366,13 @@ ordersRouter.post(
   wrap(async (req, res) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
     const key = req.get('Idempotency-Key');
-    if (config.pilot && !key) throw new ApiError(400, 'Для списания нужен ключ операции. Обновите страницу');
-    if (config.pilot && !raw.version) throw new ApiError(409,'Сначала откройте актуальный расчёт');
+    if (config.batch && !key) throw new ApiError(400, 'Для списания нужен ключ операции. Обновите страницу');
+    if (config.batch && !raw.version) throw new ApiError(409,'Сначала откройте актуальный расчёт');
     const result = await postDeliveryWriteoff(
       writeoffDate(raw.date),
       writeoffStore(raw.storeId),
       req.user,
-      typeof raw.note === 'string' ? raw.note.slice(0, 500) : '', tx, key, config.pilot ? String(raw.version) : undefined
+      typeof raw.note === 'string' ? raw.note.slice(0, 500) : '', tx, key, config.batch ? String(raw.version) : undefined
     );
     res.status(201).json(result);
   })

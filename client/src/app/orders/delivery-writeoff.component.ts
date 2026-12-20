@@ -3,7 +3,7 @@ import { RouterLink } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { ApiService } from '../core/api.service';
 import { DeliveryWriteoffLine, DeliveryWriteoffPreview, DeliveryWriteoffResult } from '../core/models';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { lotBlockLabels } from '../core/lot-labels';
 import { fmtCost, fmtQty, httpErr } from '../core/format';
 
@@ -277,7 +277,7 @@ export class DeliveryWriteoffComponent implements OnInit {
       .deliveryWriteoffPreview$(this.date(), this.storeId())
       .subscribe({
         next: (p) => {
-          if (isPilot && !p.version) {
+          if (isBatch && !p.version) {
             this.err.set('Расчёт получен без версии. Обновите расчёт перед списанием.');
             this.loading.set(false);
             return;

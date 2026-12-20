@@ -10,7 +10,7 @@ import { nearExpiryRows } from '../services/stock-expiry';
 
 export const stockRouter = Router();
 
-if (config.pilot) {
+if (config.batch) {
   stockRouter.get('/lots', accountingAccess('read'), wrap(async (req,res) => {
     res.json(await lotLedger(reqInt(req.query,'productId')));
   }));
@@ -120,11 +120,11 @@ stockRouter.post(
     const delta = reqNum(req.body, 'delta');
     const comment = typeof req.body.comment === 'string' ? req.body.comment : '';
     if (delta === 0) throw new ApiError(400, 'Delta не может быть 0');
-    if (config.pilot && !comment.trim()) throw new ApiError(400, 'Укажите причину корректировки');
+    if (config.batch && !comment.trim()) throw new ApiError(400, 'Укажите причину корректировки');
     await tx(async (client) => {
-      if (config.pilot) await client.query('select id from materials where id=$1 for share', [productId]);
+      if (config.batch) await client.query('select id from materials where id=$1 for share', [productId]);
       const { rows: [old] } = await client.query('select qty::float8 as qty, avg_cost::float8 cost from stock where product_id=$1 for update', [productId]);
-      if (config.pilot) {
+      if (config.batch) {
         const { rows: [lots] } = await client.query(
           "select count(*)::int n, coalesce(sum(qty_left),0)::float8 qty from stock_lots where product_id=$1 and status='active'",
           [productId]);
@@ -140,7 +140,7 @@ stockRouter.post(
         productId,
         type: 'adjustment',
         delta,
-        unitCost: config.pilot ? old?.cost : undefined,
+        unitCost: config.batch ? old?.cost : undefined,
         docType: 'manual',
         comment: comment || 'ручная корректировка',
         actor: req.user,

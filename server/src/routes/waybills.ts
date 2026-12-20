@@ -111,7 +111,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
   }
 
   if (!items.length) throw new ApiError(400, 'Добавьте строки накладной');
-  if (config.pilot) await client.query(
+  if (config.batch) await client.query(
     'select id from materials where id=any($1::int[]) order by id for share', [items.map(i => i.productId)]);
   const movesToApply: { productId: number; qtyBase: number; costBase: number;
     itemId: number; part: LotPart }[] = [];
@@ -121,14 +121,14 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
     // склад принимает строго базовые единицы (г/мл/шт): перевод «kg с бумаги -> г» делает импорт
     const u = units.get(it.unitId);
     if (!u) throw new ApiError(400, `Единица #${it.unitId} не найдена — приход только в базовых единицах (г/мл/шт)`);
-    if (!config.pilot && u.factor !== 1) throw new ApiError(400, `Приход в «${it.unitId}» запрещён: хранение только в базовых (г/мл/шт)`);
+    if (!config.batch && u.factor !== 1) throw new ApiError(400, `Приход в «${it.unitId}» запрещён: хранение только в базовых (г/мл/шт)`);
     // базовая единица продукта + его коэффициенты пересчёта размерностей — для перевода и проверки
     const { rows: pr } = await client.query(
       'select name, active, shelf_life_days, unit_id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials where id = $1',
       [it.productId]
     );
     if (!pr.length) throw new ApiError(400, `Продукт #${it.productId} не найден`);
-    if (config.pilot && !pr[0].active) throw new ApiError(409, 'Верните материал из архива перед приёмкой');
+    if (config.batch && !pr[0].active) throw new ApiError(409, 'Верните материал из архива перед приёмкой');
     const conv: ProdConv = {
       gPerPcs: pr[0].gp == null ? null : Number(pr[0].gp),
       mlPerPcs: pr[0].mp == null ? null : Number(pr[0].mp),
@@ -155,7 +155,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
       throw e;
     }
     // себестоимость за каноничную базовую единицу — из денег строки (работает и при кросс-размерном приходе)
-    if (config.pilot) qtyBase = Number(qtyBase.toFixed(9));
+    if (config.batch) qtyBase = Number(qtyBase.toFixed(9));
     if (!(qtyBase>0) || !Number.isFinite(qtyBase)) throw new ApiError(400, 'Проверьте коэффициент пересчёта');
     const money = it.qty * (it.price ?? 0);
     const costBase = qtyBase > 0 ? money / qtyBase : 0;
@@ -166,11 +166,11 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
                                   stock_unit_id, stock_qty, conversion_factor, stock_unit_cost)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9::numeric / $3::numeric,$10) returning id`,
       [waybillId, it.productId, it.qty, it.unitId, it.price ?? 0, it.vatRate ?? null, vatAmount,
-        config.pilot ? pr[0].unit_id : null, config.pilot ? qtyBase : null, config.pilot ? costBase : null]
+        config.batch ? pr[0].unit_id : null, config.batch ? qtyBase : null, config.batch ? costBase : null]
     );
-    const parts = config.pilot && it.parts ? lotParts(it.parts)
+    const parts = config.batch && it.parts ? lotParts(it.parts)
       : [{ qty: it.qty, price: it.price ?? 0, ...lotFields({ ...it }) }];
-    if (config.pilot) {
+    if (config.batch) {
       await checkParts(client, parts, it.qty, it.price ?? 0, pr[0].shelf_life_days, it.qty);
     }
     // Последней части достаётся остаток округления складского количества.
@@ -197,7 +197,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
       comment: `Приход по накладной №${head.number}`,
       actor: head.actor ?? null,
     };
-    if (config.pilot) {
+    if (config.batch) {
       await receiveWithLot(client, { ...move, receivedOn: m.part.receivedOn,
         waybillItemId: m.itemId, supplierBatch: m.part.supplierBatch, expiresOn: m.part.expiresOn,
         noExpiry: m.part.noExpiry, held: m.part.held, documentQty: m.part.qty, documentPrice: m.part.price });
@@ -392,7 +392,7 @@ waybillsRouter.post(
   accountingAccess('reverse'),
   wrap(async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-    if (config.pilot && !reason) throw new ApiError(400, 'Укажите причину отмены прихода');
+    if (config.batch && !reason) throw new ApiError(400, 'Укажите причину отмены прихода');
     const affected = await reverseWaybill(Number(req.params.id), req.user, tx, reason);
     res.json({ ok: true, productsRecalculated: affected });
   })
@@ -448,7 +448,7 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
         }
         continue;
       }
-      if (config.pilot) throw new ApiError(409, 'У прежнего прихода нет снимка пересчёта. Требуется сверка');
+      if (config.batch) throw new ApiError(409, 'У прежнего прихода нет снимка пересчёта. Требуется сверка');
       const qtyBase = toBaseCross(it.qty, it.unitId, it.baseUnitId, units, convMap.get(it.productId));
       await applyMovement(c, {
         productId: it.productId,
@@ -480,7 +480,7 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
     //    (приход и сторно) выбрасываются — иначе сторно одной отмены, проигранное при
     //    пересчёте другой, заново отравляет средневзвешенную цену
     for (const pid of productIds) {
-      if (config.pilot) {
+      if (config.batch) {
         await revalueCoveredStock(c, pid);
         continue;
       }

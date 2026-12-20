@@ -39,6 +39,10 @@ function parseCookieSecure(): boolean | 'auto' {
 
 export const config = {
   pilot,
+  /** Партионный учёт: включён на стенде и на проде через BATCH_ACCOUNTING=true. */
+  get batch(): boolean {
+    return this.pilot || process.env.BATCH_ACCOUNTING === 'true';
+  },
   jobs: {
     importQueue: enabled('IMPORT_QUEUE_ENABLED') && !pilot,
     documents: enabled('DOCUMENT_SCHEDULER_ENABLED'),

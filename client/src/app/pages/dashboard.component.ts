@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } 
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
-import { isPilot } from '../core/environment';
+import { isBatch } from '../core/environment';
 import { Dashboard, Movement } from '../core/models';
 import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 
@@ -226,7 +226,7 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
   `],
 })
 export class DashboardComponent implements OnInit {
-  readonly pilot = isPilot;
+  readonly pilot = isBatch;
   private api = inject(ApiService);
   d = signal<Dashboard | null>(null);
   movements = signal<Movement[]>([]);

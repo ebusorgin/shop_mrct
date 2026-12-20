@@ -49,7 +49,7 @@ async function createDatabaseIfMissing(): Promise<void> {
 }
 
 export async function initSheetsDb(): Promise<void> {
-  await createDatabaseIfMissing();
+  if (!config.pilot) await createDatabaseIfMissing();
   const sql = fs.readFileSync(config.sheetsSqlFile, 'utf8');
   const client = await sheetsPool.connect();
   try {

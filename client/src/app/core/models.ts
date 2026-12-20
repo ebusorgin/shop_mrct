@@ -62,6 +62,8 @@ export interface ProductSupplier {
 }
 
 export interface StockRow {
+  uncovered?: number;
+  hasLots?: boolean;
   productId: number;
   name: string;
   categoryId: number;
@@ -73,7 +75,46 @@ export interface StockRow {
   low: boolean;
 }
 
+export type ReceiptPart = {
+  qty: number | null;
+  price: number | null;
+  receivedOn?: string;
+  supplierBatch?: string;
+  expiresOn?: string;
+  noExpiry?: boolean;
+  held?: boolean;
+};
+export type LotEntry = ReceiptPart & { parts?: ReceiptPart[] };
+export interface StockLot {
+  id: number;
+  receivedOn: string;
+  expiresOn: string | null;
+  expirySource: string;
+  supplierBatch: string | null;
+  qty: number;
+  qtyLeft: number;
+  unitCost: number;
+  held: boolean;
+  reserved: number;
+  docType: string;
+  docId: number;
+  location: string;
+  status: string;
+  waybillNumber: string | null;
+  supplier: string | null;
+  blocked: string | null;
+  acts: { id: number; kind: string; reason: string; qty: number; unitCost: number; at: string }[];
+}
+export interface StockCount {
+  id: number;
+  cutoff: string;
+  qty: number;
+  value: number;
+  today: string;
+}
+
 export interface Movement {
+  lotId?: number | null;
   id: number;
   productId: number;
   productName: string;
@@ -277,6 +318,13 @@ export interface ImportJobDetail {
 }
 
 export interface WaybillItem {
+  stockQty?: number | null;
+  stockUnitId?: number | null;
+  conversionFactor?: number | null;
+  needsReview?: boolean;
+  roundingDelta?: number;
+  lineNet?: number;
+  lots?: { id: number; qty: number; receivedOn: string; unitCost: number; held: boolean; expirySource: string; supplierBatch: string | null; expiresOn: string | null; status: string; qtyLeft: number }[];
   id?: number;
   productId: number;
   productName?: string;
@@ -381,6 +429,7 @@ export type ReportUnit = 'kg' | 'l' | 'kom' | 'porcija';
 
 /** Строка отчёта-отгрузки (Otpremnica): количество уже в кг / л / шт. */
 export interface ReportLine {
+  batches?: { batchId: number; qty: number; expiresOn: string; label: string }[];
   /** id фасовки — ключ для ручного порядка строк. */
   packagingId: number;
   /** id рецептуры — для кнопки «редактировать рецептуру» рядом со строкой. */
@@ -410,6 +459,8 @@ export interface ReportLine {
 
 /** Документ отчёта по заказу одного магазина за дату доставки. */
 export interface ReportDoc {
+  orderVersion?: string;
+  draft?: boolean;
   /** id заказа магазина — к нему привязан сохранённый порядок строк. */
   orderId: number;
   /** Магазин документа (фильтр в шапке). */
@@ -438,6 +489,7 @@ export interface ReportDoc {
 
 export interface OrderReport {
   documents: ReportDoc[];
+  pendingStoreIds?: number[];
 }
 
 /** Продукция производства в форме заказа магазина: строка = фасовка. */
@@ -465,10 +517,16 @@ export interface OrderCatalogItem {
 export interface StoreOrderItem {
   packagingId: number;
   qty: number;
+  unavailable?: boolean;
+  name?: string;
+  qtyBase?: number;
+  unitCode?: string;
 }
 
 /** Заказ магазина на конкретную дату доставки. */
 export interface StoreOrder {
+  orderVersion?: string;
+  confirmed?: boolean;
   id: number;
   deliveryDate: string;
   comment: string;
@@ -513,6 +571,8 @@ export interface ArchiveOrderItem {
 
 /** Сохранённый заказ в архиве: магазин, состав и итоги. */
 export interface ArchiveOrder {
+  issued?: boolean;
+  confirmed?: boolean;
   id: number;
   deliveryDate: string;
   storeId: number;
@@ -625,19 +685,248 @@ export interface DiagramData {
 
 /** Партия (приход) с истекающим сроком: остаток раскладывается по приходам FIFO. */
 export interface NearExpiryRow {
+  supplierBatch?: string | null;
+  lotId: number | null;
   productId: number;
   name: string;
   unitCode: string;
   /** остаток именно этой партии на складе (в базовой единице) */
   qty: number;
   receiptDate: string;
-  expiryDate: string;
+  expiryDate: string | null;
+  /** дней до истечения: отрицательное — уже просрочено */
+  expiryDays: number | null;
+  status: 'expired' | 'soon' | 'unknown';
+}
+
+/** Партия готовой продукции в реестре склада (Stage 1). */
+export interface FinishedStockRow {
+  batchId: number;
+  name: string;
+  unit: string;
+  kind: 'sku' | 'prep';
+  skuId: number | null;
+  skuWeight: number | null;
+  productId: number;
+  orderId: number;
+  originStoreId: number;
+  originStore: string;
+  producedOn: string;
+  expiresOn: string;
   /** дней до истечения: отрицательное — уже просрочено */
   expiryDays: number;
-  status: 'expired' | 'soon';
+  expiryStatus: 'ok' | 'soon' | 'expired';
+  qty: number;
+  remaining: number;
+  reserved: number;
+  held: boolean;
+  centralAvailable: number;
+  /** Карантин центрального склада (частичная заморозка партии). */
+  centralFrozen: number;
+  /** Списано на центральном складе. */
+  centralWrittenOff: number;
+  /** Корректировка остатка центра по пересчёту. */
+  centralAdjusted: number;
+  transit: number;
+  storeOnHand: number;
+  storeFrozen: number;
+  storeAvailable: number;
+  storeQuarantined: number;
+  storeUnresolved: number;
+  returnedToCenter: number;
+  storeWrittenOff: number;
+  cost: number;
+  unitCost: number;
+}
+
+/** Сводные показатели склада готовой продукции (считаются до limit). */
+export interface FinishedStockTotals {
+  batches: number;
+  expired: number;
+  soon: number;
+  quarantine: number;
+  centralAvailable: number;
+  reserved: number;
+  transit: number;
+  storeOnHand: number;
+  storeFrozen: number;
+  storeAvailable: number;
+}
+
+/** Ответ GET /api/production/stock. */
+export interface FinishedStockResponse {
+  centralPreparations: { unit: string; qty: number }[];
+  today: string;
+  warningDays: number;
+  rows: FinishedStockRow[];
+  totals: FinishedStockTotals;
+}
+
+/** Сводка по срокам готовой продукции (дашборд и /stock/expiry). */
+export interface FinishedStockExpiry {
+  expired: number;
+  soon: number;
+  quarantine: number;
+}
+
+/** Ответ GET /api/production/stock/expiry. */
+export interface FinishedStockExpiryResponse {
+  today: string;
+  warningDays: number;
+  totals: FinishedStockExpiry;
+  rows: FinishedStockRow[];
+}
+
+/** Остаток партии готовой продукции в конкретном магазине (накладная). */
+export interface FinishedStockLocation {
+  allocationId: number;
+  storeId: number;
+  store: string;
+  deliveryDate: string;
+  number: string;
+  inTransit: number;
+  accepted: number;
+  onHand: number;
+  frozen: number;
+  available: number;
+  writtenOff: number;
+  returnedCenter: number;
+  adjusted: number;
+  blocked: boolean;
+  shortage: number;
+  unresolved: number;
+  quarantined: number;
+  returned: number;
+}
+
+/** Одно движение партии готовой продукции в журнале (Stage 2). */
+export interface FinishedMovement {
+  id: number;
+  batchId: number;
+  batchName: string;
+  batchKind: 'sku' | 'prep';
+  unit: string;
+  kind: string;
+  qty: number;
+  location: 'central' | 'transit' | 'store';
+  storeId: number | null;
+  store: string | null;
+  allocationId: number | null;
+  reasonCode: string | null;
+  reason: string | null;
+  commandKey: string;
+  actorLogin: string | null;
+  actorName: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** Строка слепого пересчёта центрального склада. */
+export interface CentralCountLine {
+  batchId: number;
+  name: string;
+  kind: 'sku' | 'prep';
+  unit: string;
+  expiresOn: string;
+  /** Ожидаемые остатки: офису не отдаются до утверждения пересчёта. */
+  expected?: number;
+  reserved?: number;
+  frozen?: number;
+  counted?: number | null;
+  delta?: number | null;
+}
+
+/** Сессия слепого пересчёта центрального склада. */
+export interface CentralCount {
+  id: number;
+  status: 'counting' | 'submitted' | 'approved' | 'cancelled';
+  startedAt: string;
+  submittedAt: string | null;
+  approvedAt: string | null;
+  reason: string | null;
+  result: unknown;
+  items: CentralCountLine[];
+}
+
+/** Ответ GET /api/production/stock/:batchId. */
+export interface FinishedStockCard {
+  batch: FinishedStockRow;
+  locations: FinishedStockLocation[];
+  movements: FinishedMovement[];
+}
+
+/** Правила сроков годности готовой продукции (Stage 3). */
+export interface FinishedExpirySettings {
+  /** Окно предупреждения «скоро истекает», дней. */
+  warningDays: number;
+  /** Минимальный остаточный срок партии при отгрузке, дней (0 — годна на дату доставки). */
+  minShelfDaysOnShip: number;
+  /** Считать дату «Годен до» включительно. */
+  expiryDateInclusive: boolean;
+}
+
+/** Движения одной партии за период (сводка отчёта). */
+export interface FinishedReportMovement {
+  batchId: number;
+  name: string;
+  unit: string;
+  kind: 'sku' | 'prep';
+  produced: number;
+  reserve: number;
+  unreserve: number;
+  ship: number;
+  receive: number;
+  returnCenter: number;
+  hold: number;
+  release: number;
+  writeoff: number;
+  surplus: number;
+  shortage: number;
+}
+
+/** Потери партии за период (списания и недостачи). */
+export interface FinishedReportLoss {
+  batchId: number;
+  name: string;
+  unit: string;
+  /** Вид движения-потери: списание или недостача. */
+  kind: 'writeoff' | 'shortage';
+  reasonCode: string | null;
+  reason: string | null;
+  qty: number;
+  count: number;
+}
+
+/** Ответ GET /api/production/stock/report. */
+export interface FinishedReport {
+  from: string;
+  to: string;
+  today: string;
+  warningDays: number;
+  settings: FinishedExpirySettings;
+  summary: {
+    expired: number;
+    soon: number;
+    quarantine: number;
+    movements: number;
+    losses: number;
+  };
+  expiring: FinishedStockRow[];
+  movements: FinishedReportMovement[];
+  losses: FinishedReportLoss[];
+}
+
+/** Ответ POST /api/production/stock/notify — созданные уведомления о сроках. */
+export interface FinishedNotifyResult {
+  created: { key: string; id: number; title: string; link: string }[];
+  counts: { expired: number; soon: number; quarantine: number };
+  notified: number;
 }
 
 export interface Dashboard {
+  expiry?: { expired: number; soon: number; unknown: number; uncovered: number; held: number; unknownCost: number; uncoveredByUnit: Record<string,number> };
+  finishedExpiry?: FinishedStockExpiry;
+  finishedNearExpiry?: FinishedStockRow[];
   stock: { productsInStock: number; stockValue: number };
   today: { todayCost: number; todayBatches: number };
   lowStock: { name: string; unitCode: string; qty: number; minStock: number }[];
@@ -969,7 +1258,30 @@ export interface GoogleSheet {
 }
 
 /** Итог импорта истории заказов из сохранённых листов Google-таблицы. */
+export interface OrderDifference {
+  date: string;
+  storeId: number;
+  before: { packagingId: number; qty: number }[];
+  proposed: { packagingId: number; qty: number }[];
+  deltas?: { packagingId: number; delta: number }[];
+  cells?: { packagingId: number; row: number; unit: string; value: number; packs: number; rounding: number }[];
+  reason: string | null;
+}
+
+export interface OrderConflict extends OrderDifference {
+  id: string;
+  version: string;
+  login: string;
+  createdAt: string;
+}
+
 export interface OrderHistoryResult {
+  comparison?: {
+    changes: OrderDifference[];
+    issues: { date: string; row: number; reason: string }[];
+    token: string;
+    applied: number;
+  };
   from: string | null;
   to: string | null;
   dates: number;
@@ -1227,6 +1539,10 @@ export interface SupplierAnalytics {
 /** ---------- Ручное списание склада по доставке ---------- */
 
 export interface DeliveryWriteoffLine {
+  available: number;
+  blocked: Record<string,number>;
+  takes: {lotId:number|null; qty:number; unitCost:number; expiresOn?:string|null}[];
+  uncovered?: number;
   productId: number;
   name: string;
   unitCode: string;
@@ -1260,6 +1576,7 @@ export interface DeliveryWriteoffRecord {
 }
 
 export interface DeliveryWriteoffPreview {
+  version?: string;
   date: string;
   storeId: number | null;
   orders: DeliveryWriteoffOrder[];
@@ -1350,6 +1667,8 @@ export interface Recipe {
   portionQty: number;
   /** Человеко-часы на 1 кг/л (или 1 шт) выхода; null — не задано. */
   laborHours: number | null;
+  /** Срок годности в днях; null — не задано (дата «Годен до» вводится вручную). */
+  shelfLifeDays: number | null;
   catalogId: number | null;
   description: string;
   createdAt: string;
@@ -1659,12 +1978,13 @@ export interface ChartsReport {
   stock: {
     asOf: string;
     total: number;
-    totalQty: number;
+    totalQty: number | null;
+    quantities: Record<string,number>;
     tracked: number;
-    byCategory: { name: string; value: number; qty: number; items: number; belowMin: number }[];
+    byCategory: { name: string; value: number; qty: number | null; quantities: Record<string,number>; items: number; belowMin: number }[];
     belowMin: { name: string; qty: number; min: number; unit: string; value: number }[];
     aging: {
-      buckets: { label: string; value: number; qty: number; items: number }[];
+      buckets: { label: string; value: number; qty: number | null; quantities: Record<string,number>; items: number }[];
       byCategory: { name: string; values: number[] }[];
       allocated: number;
       total: number;

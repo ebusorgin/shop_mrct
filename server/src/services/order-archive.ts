@@ -4,6 +4,8 @@
  * В ответе также будущие даты доставки: по ним календарь показывает дни,
  * на которые заказа ещё нет.
  */
+import { accountingLines } from './accounting-lines';
+import { config } from '../config';
 import { pool } from '../db';
 import { deliveryWindows } from './order-window';
 import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report';
@@ -48,34 +50,33 @@ export async function orderArchive(storeId: number | null): Promise<OrderArchive
               o.store_id as "storeId", s.code as "storeCode", s.name as "storeName",
               o.comment,
               o.created_at as "createdAt", o.updated_at as "updatedAt",
+              coalesce(bool_or(i.issued),false) as issued,
+              ${config.pilot ? 'exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed) as confirmed,' : ''}
               coalesce(sum(i.qty), 0)::int as packages,
               count(i.packaging_id)::int as positions,
-              coalesce(sum(case when u.code = 'г' then i.qty * pk.qty_base else 0 end), 0)::float8 as "weightG",
+              coalesce(sum(case when i.code = 'г' then i.qty * i.qty_base else 0 end), 0)::float8 as "weightG",
               coalesce(json_agg(json_build_object(
                          'packagingId', i.packaging_id,
                          'qty', i.qty,
-                         'cardName', tc.name,
-                         'cardNameEn', coalesce(nullif(tc.name_en, ''), tc.name),
-                         'cardNameSr', coalesce(nullif(tc.name_sr, ''), tc.name),
-                         'packagingName', pk.name,
-                         'qtyBase', pk.qty_base::float8,
-                         'unitCode', u.code,
-                         'priceBasis', pk.price_basis,
-                         'dimension', u.dimension,
-                         'price', pk.price::float8,
-                         'catalogId', tc.catalog_id,
-                         'catalogName', c.name,
+                         'cardName', i.name,
+                         'cardNameEn', coalesce(nullif(i.name_en, ''), i.name),
+                         'cardNameSr', coalesce(nullif(i.name_sr, ''), i.name),
+                         'packagingName', i.pack_name,
+                         'qtyBase', i.qty_base::float8,
+                         'unitCode', i.code,
+                         'priceBasis', i.price_basis,
+                         'dimension', i.dimension,
+                         'price', i.price::float8,
+                         'catalogId', i.catalog_id,
+                         'catalogName', i.catalog_name,
                          'catalogIcon', c.icon,
-                         'catalogColor', c.color
-                       ) order by coalesce(c.position, 999999), tc.name, pk.qty_base)
+                         'catalogColor', i.catalog_color
+                       ) order by coalesce(c.position, 999999), i.name, i.qty_base)
                        filter (where i.packaging_id is not null), '[]') as items
          from store_orders o
          join stores s on s.id = o.store_id
-         left join store_order_items i on i.order_id = o.id
-         left join product_skus pk on pk.id = i.packaging_id
-         left join products tc on tc.id = pk.product_id
-         left join product_catalogs c on c.id = tc.catalog_id
-         left join units u on u.id = tc.unit_id
+         left join ${accountingLines()}
+         left join product_catalogs c on c.id=i.catalog_id
         where $1::int is null or o.store_id = $1
         group by o.id, s.code, s.name
         order by o.delivery_date desc, s.code`,

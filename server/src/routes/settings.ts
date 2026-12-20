@@ -23,6 +23,9 @@ import {
   currencySettings,
   deliverySettings,
   documentsSettings,
+  finishedExpirySettings,
+  normalizeFinishedExpiry,
+  saveFinishedExpirySettings,
   laborSettings,
   normalizeLabor,
   saveLaborSettings,
@@ -270,6 +273,38 @@ settingsRouter.put(
   })
 );
 
+// ============ СРОКИ ГОТОВОЙ ПРОДУКЦИИ ============
+
+/**
+ * Правила сроков годности: окно предупреждения, минимальный запас дней к дате
+ * доставки и считается ли день окончания срока ещё годным.
+ */
+settingsRouter.get(
+  '/finished-expiry',
+  requireOffice,
+  wrap(async (_req, res) => {
+    res.json(await finishedExpirySettings());
+  })
+);
+
+settingsRouter.put(
+  '/finished-expiry',
+  requireOffice,
+  wrap(async (req, res) => {
+    const next = normalizeFinishedExpiry(req.body);
+    const before = await finishedExpirySettings();
+    await saveFinishedExpirySettings(next, req.user);
+    await audit(req.user, {
+      action: 'update',
+      entity: 'setting',
+      entityId: 'finished-expiry',
+      title: `Сроки готовой продукции: предупреждение за ${next.warningDays} дн., запас к отгрузке ${next.minShelfDaysOnShip} дн., день окончания ${next.expiryDateInclusive ? 'годен' : 'просрочен'}`,
+      details: { from: before, to: next },
+    });
+    res.json(next);
+  })
+);
+
 // ============ РЕКВИЗИТЫ ПРОИЗВОДСТВА ============
 
 /**
@@ -505,7 +540,7 @@ settingsRouter.get(
       defaults: GPT_DEFAULTS,
       currency: await currencySettings(),
       openai: { keyConfigured: Boolean(config.openaiKey), model: config.openaiModel },
-      proxy: { ...target, reachable: await tcpProbe(target.host, target.port) },
+      proxy: { ...target, reachable: !config.pilot && await tcpProbe(target.host, target.port) },
     });
   })
 );

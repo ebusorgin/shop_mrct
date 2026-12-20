@@ -9,11 +9,16 @@
  * «шт» — по числу штук в упаковке. Остаток дроби округляется вверх: позиция
  * заказа хранится в целых упаковках.
  */
+import { config } from '../config';
+import { compareAndImport, type ImportOptions } from './order-comparison';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { savedGoogleSheet, summaryStart, type GoogleSheetTab } from './google-sheet';
 
+type SheetIssue = { date: string; row: number; reason: string };
+
 export interface OrderHistoryResult {
+  comparison?: Awaited<ReturnType<typeof compareAndImport>> & { issues: SheetIssue[] };
   from: string | null;
   to: string | null;
   dates: number;
@@ -90,11 +95,20 @@ function parseAmount(value: string | undefined): number | null {
   return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
+/** Только явный ноль снимает позицию. Числового префикса для замены заказа недостаточно. */
+function parsePilotAmount(input: string): number | null {
+  if (/^0+([.,]0+)?$/.test(input)) return 0;
+  if (!/^\d+([.,]\d+)?$/.test(input)) return null;
+  const amount = Number(input.replace(',', '.'));
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
 /** Фасовка для пересчёта клетки листа в количество упаковок. */
 interface PackagingQty {
   qtyBase: number;
   priceBasis: string;
   dimension: string | null;
+  available: boolean;
 }
 
 /**
@@ -106,11 +120,15 @@ function toPackQty(
   amount: number,
   packaging: PackagingQty | undefined,
   sheetUnit: string
-): number {
-  const unit = (sheetUnit ?? '').toLowerCase().replace(/\s+/g, '');
+): number | null {
+  const spelling = (sheetUnit ?? '').toLowerCase().replace(/\s+/g, '');
+  const unit = config.pilot ? spelling.replace(/\.$/,'') : spelling;
   const qtyBase = packaging && packaging.qtyBase > 0 ? packaging.qtyBase : 0;
 
-  if (/^(порц|порци|порция|порции|уп|упак|упаковка|упаковки|упак\.)/.test(unit)) return amount;
+  const byPack = config.pilot
+    ? /^(порц|порци|порция|порции|порций|уп|упак|упаковка|упаковки|упаковок)$/
+    : /^(порц|порци|порция|порции|уп|упак|упаковка|упаковки|упак\.)/;
+  if (byPack.test(unit)) return amount;
   if (/^(шт|штук|штука|штуки|шт\.)$/.test(unit)) {
     return qtyBase > 0 && packaging?.dimension === 'count' ? amount / qtyBase : amount;
   }
@@ -121,6 +139,7 @@ function toPackQty(
     if (/^(мл|ml)$/.test(unit) && packaging?.dimension === 'volume') return amount / qtyBase;
   }
 
+  if (config.pilot && spelling) return null;
   if (!packaging || !(packaging.qtyBase > 0)) return amount;
   if (packaging.priceBasis === 'portion') return amount;
   if (packaging.dimension === 'count') return amount / packaging.qtyBase;
@@ -128,12 +147,14 @@ function toPackQty(
 }
 
 interface PendingOrder {
+  cells: import('./order-version').SourceCell[];
   storeId: number;
   date: string;
   items: Map<number, number>;
+  invalid: Set<number>;
 }
 
-export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHistoryResult> {
+export async function importOrderHistory(onlyDates?: string[], options: ImportOptions = {}): Promise<OrderHistoryResult> {
   const sheet = await savedGoogleSheet();
   if (!sheet) {
     throw new ApiError(400, 'Google-таблица ещё не скачана — сначала нажмите «Синхронизировать»');
@@ -143,9 +164,9 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
 
   const [{ rows: stores }, { rows: packagings }] = await Promise.all([
     pool.query<{ id: number; code: string }>('select id, code from stores'),
-    pool.query<{ id: number; qtyBase: number; priceBasis: string; dimension: string | null }>(
+    pool.query<PackagingQty & { id:number }>(
       `select pk.id, pk.qty_base::float8 as "qtyBase",
-              pk.price_basis as "priceBasis", u.dimension
+              pk.price_basis as "priceBasis", u.dimension, pk.is_active and not pk.archived available
          from product_skus pk
          join products p on p.id = pk.product_id
          join units u on u.id = p.unit_id`
@@ -177,6 +198,7 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
   }
 
   const pending = new Map<string, PendingOrder>();
+  const issues: SheetIssue[] = [];
   let rounded = 0;
   for (const [date, tab] of tabsByDate) {
     if (only && !only.has(date)) continue;
@@ -193,34 +215,74 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
     const end = Math.max(summaryStart(tab.rows), header.row + 1);
     for (let row = header.row + 1; row < end; row++) {
       const packagingId = tab.links[row];
-      if (packagingId == null || !packagingQty.has(packagingId)) continue;
+      if (packagingId == null || !packagingQty.has(packagingId)) {
+        if (config.pilot && columns.some(({ col }) => String(tab.rows[row]?.[col] ?? '').trim()))
+          issues.push({ date, row: row + 1, reason: 'Нет привязки к фасовке' });
+        continue;
+      }
       const packaging = packagingQty.get(packagingId);
       const sheetUnit = header.unitCol == null ? '' : tab.rows[row]?.[header.unitCol] ?? '';
       for (const { col, storeId } of columns) {
-        const amount = parseAmount(tab.rows[row]?.[col]);
-        if (!amount) continue;
-        const packs = toPackQty(amount, packaging, sheetUnit);
-        const qty = Math.min(999, Math.max(1, Math.ceil(packs - 1e-9)));
-        if (Math.abs(packs - qty) > 1e-6) rounded++;
+        const input = String(tab.rows[row]?.[col] ?? '').trim();
+        if (!input) continue;
+        const amount = config.pilot ? parsePilotAmount(input) : parseAmount(input);
         const key = `${storeId}|${date}`;
         let order = pending.get(key);
         if (!order) {
-          order = { storeId, date, items: new Map() };
+          order = { storeId, date, items: new Map(), cells: [], invalid: new Set() };
           pending.set(key, order);
         }
-        order.items.set(packagingId, (order.items.get(packagingId) ?? 0) + qty);
+        if (amount == null) {
+          if (config.pilot) {
+            order.invalid.add(packagingId);
+            const reason = /^[-−]\d/.test(input) ? 'Отрицательное количество' : 'Не распознано количество';
+            issues.push({ date, row: row + 1, reason: `${reason} (магазин №${storeId})` });
+          }
+          continue;
+        }
+        if (config.pilot && amount > 0 && !packaging?.available) {
+          order.invalid.add(packagingId);
+          issues.push({date,row:row+1,reason:`Фасовка №${packagingId} недоступна для заказа (магазин №${storeId})`});
+          continue;
+        }
+        const packs = toPackQty(amount, packaging, sheetUnit);
+        if (packs==null) {
+          order.invalid.add(packagingId);
+          issues.push({date,row:row+1,reason:`Проверьте единицу «${sheetUnit}» для фасовки №${packagingId} (магазин №${storeId})`});
+          continue;
+        }
+        const roundedQty = amount === 0 ? 0 : Math.max(1, Math.ceil(packs - 1e-9));
+        const qty = config.pilot ? roundedQty : Math.min(999, roundedQty);
+        const total = (order.items.get(packagingId) ?? 0) + qty;
+        if (config.pilot && (!Number.isSafeInteger(total) || total > 999)) {
+          order.invalid.add(packagingId);
+          issues.push({ date, row: row + 1, reason: `Больше 999 упаковок одной фасовки (магазин №${storeId})` });
+          continue;
+        }
+        order.cells.push({ packagingId, row: row + 1, unit: sheetUnit, value: amount, packs, rounding: qty - packs });
+        order.items.set(packagingId, total);
       }
     }
   }
 
+  // Фасовка может занимать несколько строк. Частичная сумма затёрла бы прежнее количество.
+  for (const order of pending.values()) {
+    if (!order.invalid.size) continue;
+    for (const id of order.invalid) order.items.delete(id);
+    order.cells = order.cells.filter(cell => !order.invalid.has(cell.packagingId));
+  }
   const orders = [...pending.values()].filter((order) => order.items.size > 0);
   let positions = 0;
   for (const order of orders) {
     positions += order.items.size;
-    for (const [packagingId, qty] of order.items) order.items.set(packagingId, Math.min(999, qty));
+    for (const cell of order.cells) if (Math.abs(cell.rounding) > 1e-6) rounded++;
+    if (!config.pilot) {
+      for (const [packagingId, qty] of order.items) order.items.set(packagingId, Math.min(999, qty));
+    }
   }
 
-  await tx(async (client) => {
+  const comparison = config.pilot ? { ...await compareAndImport(orders, options), issues } : undefined;
+  if (!config.pilot) await tx(async (client) => {
     for (const order of orders) {
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment)
@@ -244,6 +306,7 @@ export async function importOrderHistory(onlyDates?: string[]): Promise<OrderHis
 
   const dates = [...new Set(orders.map((order) => order.date))].sort();
   return {
+    comparison,
     from: dates[0] ?? null,
     to: dates[dates.length - 1] ?? null,
     dates: dates.length,

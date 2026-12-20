@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { lotInput } from '../services/lot-parts';
+import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { config } from '../config';
@@ -2616,7 +2618,7 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
         });
       }
 
-      items.push({ productId, qty, unitId, price, vatRate });
+      items.push({ productId, qty, unitId, price, vatRate, ...lotInput(raw) });
     }
 
     if (supplierId && memoryLines.length) {
@@ -2672,6 +2674,7 @@ export async function confirmImport(input: ConfirmImportInput, actor: Actor, run
  */
 importRouter.post(
   '/confirm',
+  accountingAccess('receive'),
   wrap(async (req, res) => {
     const number = reqStr(req.body, 'number');
     const supplier = typeof req.body.supplier === 'string' ? req.body.supplier.trim() : '';

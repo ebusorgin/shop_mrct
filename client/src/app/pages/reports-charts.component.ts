@@ -1325,11 +1325,11 @@ export class ReportsChartsComponent {
     if (!d) return [];
     return this.rankRows(
       d.stock.aging.buckets.map((b, i) => ({
-        name: `Лежит ${b.label} ${b.label === '0–7' || b.label === '8–30' || b.label === '31–60' ? 'дней' : 'дней и больше'}`,
+        name: i>3 ? b.label : b.label === '60+' ? 'Больше 60 дней' : b.label + ' дней',
         value: b.value,
         color: i >= 3 ? C.red : i === 2 ? C.cost : C.prof,
         tone: i >= 3 ? ('warn' as const) : undefined,
-        sub: `${grouped(b.items, 0)} позиц. · ${grouped(b.qty, 1)} кг`,
+        sub: [grouped(b.items,0)+' позиц.', ...Object.entries(b.quantities).map(([unit,n]) => grouped(n,3)+' '+unit)].join(' · '),
       })),
       'money'
     );

@@ -1,3 +1,4 @@
+import { config } from '../config';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, reqStr, reqNum, optNum, wrap, aiSource } from '../http';
@@ -281,8 +282,15 @@ productsRouter.patch(
       // без них правка одного коэффициента попадала в журнал как пустое изменение.
       const snapCols =
         'name, category_id, unit_id, min_stock, shelf_life_days, active, g_per_pcs::float8 as g_per_pcs, ml_per_pcs::float8 as ml_per_pcs, g_per_ml::float8 as g_per_ml';
-      const { rows: before } = await client.query(`select ${snapCols} from materials where id = $1`, [id]);
+      const { rows: before } = await client.query(`select ${snapCols} from materials where id = $1 for update`, [id]);
       if (!before.length) throw new ApiError(404, 'Продукт не найден');
+      if (config.pilot) {
+        if (req.body.unitId !== undefined && Number(req.body.unitId) !== before[0].unit_id &&
+            (await client.query('select 1 from movements where product_id=$1 limit 1', [id])).rowCount) {
+          throw new ApiError(409, 'Нельзя сменить складскую единицу после первого движения');
+        }
+        if (req.body.active !== undefined && !req.body.active) await assertEmpty(client, id);
+      }
       params.push(req.user?.id ?? null);
       fields.push(`updated_by = $${params.length}`);
       params.push(id);
@@ -308,6 +316,13 @@ productsRouter.patch(
   })
 );
 
+async function assertEmpty(client: import('pg').PoolClient, id: number) {
+  const { rows } = await client.query('select qty::float8 qty from stock where product_id=$1 for update', [id]);
+  if (rows[0]?.qty || (await client.query('select 1 from stock_lots where product_id=$1 and qty_left>0 limit 1', [id])).rowCount) {
+    throw new ApiError(409, 'Материал с остатком нельзя скрыть. Сначала сверьте склад');
+  }
+}
+
 productsRouter.delete(
   '/:id',
   wrap(async (req, res) => {
@@ -315,7 +330,8 @@ productsRouter.delete(
     if (!Number.isInteger(id)) throw new ApiError(400, 'Некорректный id');
 
     const result = await tx(async (client) => {
-      const { rows: prod } = await client.query('select name from materials where id = $1', [id]);
+      const { rows: prod } = await client.query('select name from materials where id = $1 for update', [id]);
+      if (config.pilot) await assertEmpty(client, id);
       const title = `Продукт «${prod[0]?.name ?? '#' + id}»`;
       // Текущий остаток на складе (в базовых единицах).
       const stockRes = await client.query(

@@ -104,6 +104,7 @@ export class OrderReportComponent implements OnInit {
   /** Окно правки количества упаковок (офис). */
   qtyEdit = signal<{
     orderId: number;
+    orderVersion?: string;
     packagingId: number;
     name: string;
     unit: ReportLine['unit'];
@@ -131,25 +132,40 @@ export class OrderReportComponent implements OnInit {
   readonly docSaving = signal(false);
   readonly docErr = signal('');
 
-  /** Документы отчёта: загружаются все, селект в шапке фильтрует их на клиенте.
-   *  Показываем только активные магазины (в кабинете магазина фильтр не применяется). */
+  /** Явный выбор точки сохраняется даже при пустом отчёте или архивном магазине. */
   documents = computed<ReportDoc[]>(() => {
     const all = this.report()?.documents ?? [];
     if (this.storeMode) return all;
+    const id = this.storeId();
+    if (id != null) return all.filter(d => d.storeId === id);
     const known = this.stores();
     const active = known.length ? new Set(known.filter((s) => s.active).map((s) => s.id)) : null;
-    const visible = active ? all.filter((d) => active.has(d.storeId)) : all;
-    const id = this.storeId();
-    return id == null ? visible : visible.filter((d) => d.storeId === id);
+    return active ? all.filter((d) => active.has(d.storeId)) : all;
   });
 
-  /** Пункты селекта: активные магазины, у которых есть заказ/документ на эту дату. */
-  readonly storeOptions = computed<PointCard[]>(() => {
+  readonly waitingForShipment = computed(() => {
+    const pending = this.report()?.pendingStoreIds ?? [];
+    const id = this.storeId();
+    return id == null ? pending.length > 0 : pending.includes(id);
+  });
+  readonly canWriteoff = computed(() => !this.storeMode && !this.loading() && !this.err()
+    && this.documents().some(doc => !this.isShipment(doc)));
+
+  // В списке остаётся выбранный ID, даже если справочник точек ещё не пришёл.
+  readonly storeOptions = computed(() => {
     const docs = this.report()?.documents ?? [];
     const ids = new Set(docs.map((d) => d.storeId));
-    return this.stores()
-      .filter((s) => s.active && ids.has(s.id))
-      .sort((a, b) => a.code.localeCompare(b.code, 'ru'));
+    for (const id of this.report()?.pendingStoreIds ?? []) ids.add(id);
+    const selected = this.storeId();
+    if (selected != null) ids.add(selected);
+    const known = new Map(this.stores().map(s => [s.id, s]));
+    return [...ids]
+      .filter(id => id === selected || known.get(id)?.active !== false)
+      .map(id => {
+        const point = known.get(id);
+        return { id, label: point ? this.storeLabel(point) : 'Магазин №' + id };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, 'ru'));
   });
 
   /** Сортировка строк как в Excel: по клику на заголовок, только в просмотре и печати. */
@@ -368,12 +384,7 @@ export class OrderReportComponent implements OnInit {
     }
     if (!this.storeMode) {
       this.api.points$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-        next: (rows) => {
-          this.stores.set(rows);
-          if (this.storeId() != null && !this.storeOptions().some((s) => s.id === this.storeId())) {
-            this.storeId.set(undefined);
-          }
-        },
+        next: (rows) => this.stores.set(rows),
         error: () => undefined,
       });
     }
@@ -403,11 +414,6 @@ export class OrderReportComponent implements OnInit {
       .subscribe({
         next: (report) => {
           this.report.set(report);
-          // Ссылка могла вести на закрытый магазин или магазин без заказа этой даты.
-          if (this.stores().length && this.storeId() != null &&
-              !this.storeOptions().some((s) => s.id === this.storeId())) {
-            this.storeId.set(undefined);
-          }
           this.loading.set(false);
         },
         error: (e) => {
@@ -505,8 +511,12 @@ export class OrderReportComponent implements OnInit {
     return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
+  isShipment(doc: ReportDoc): boolean {
+    return doc.lines.some(line => !!line.batches?.length);
+  }
+
   openDocEdit(doc: ReportDoc): void {
-    if (this.storeMode || !this.auth.isAdmin() || !this.frozen(doc)) return;
+    if (this.storeMode || !this.auth.isAdmin() || !this.frozen(doc) || this.isShipment(doc)) return;
     this.docErr.set('');
     this.docReason.set('');
     this.docDraft.set(doc.lines.map((l) => ({
@@ -574,6 +584,7 @@ export class OrderReportComponent implements OnInit {
     this.qtyDraft.set(line.packQty);
     this.qtyEdit.set({
       orderId: doc.orderId,
+      orderVersion: doc.orderVersion,
       packagingId: line.packagingId,
       name: line.name,
       unit: line.unit,
@@ -620,7 +631,7 @@ export class OrderReportComponent implements OnInit {
     }
     this.qtySaving.set(true);
     this.qtyErr.set('');
-    this.api.setReportLineQty$(q.orderId, q.packagingId, qty).pipe(
+    this.api.setReportLineQty$(q.orderId, q.packagingId, qty, q.orderVersion).pipe(
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.qtySaving.set(false)),
     ).subscribe({
@@ -629,7 +640,11 @@ export class OrderReportComponent implements OnInit {
         this.orderNote.set(`Количество «${q.name}» изменено: ${qty} уп. — заказ перезаписан`);
         this.load();
       },
-      error: (e) => this.qtyErr.set(`Не удалось сохранить: ${httpErr(e)}`),
+      error: (e) => {
+        const current = e.error?.details?.qty;
+        this.qtyErr.set(current == null ? httpErr(e) :
+          `${httpErr(e)}. Было ${q.current} уп., сейчас ${current} уп. Обновите отчёт.`);
+      },
     });
   }
 

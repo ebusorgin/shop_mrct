@@ -119,6 +119,7 @@
 .doc-table th { font-weight: 400; text-align: center; line-height: 1.2; padding: 4mm 2mm; }
 .doc-table td { line-height: 1.3; }
 .doc-table .name { text-align: left; overflow-wrap: anywhere; }
+.doc-table .batch-label { display: block; margin-top: 0.7mm; font-size: 0.94em; break-inside: avoid; }
 .doc-table .center, .doc-table .num { text-align: center; }
 .doc-table td.center { white-space: nowrap; } /* единица измерения не рвётся на две строки */
 .doc-table .money { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }

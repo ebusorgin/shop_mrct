@@ -2,7 +2,7 @@
   <a class="link-back" [routerLink]="backLink" [queryParams]="date ? { date } : {}">← {{ storeMode ? 'Мои заказы' : 'Архив заказов' }}</a>
   <h1 class="page-title">Отчёт-отгрузка</h1>
   @if (date) { <span class="badge blue">Доставка {{ dateLabel() }}</span> }
-  @if (!loading() && !err() && documents().length) {
+  @if (!loading() && !err() && report()) {
     @if (storeMode) {
       <span class="badge gray">{{ scopeLabel() }}</span>
     } @else {
@@ -10,7 +10,7 @@
         <select [ngModel]="storeId() ?? ''" (ngModelChange)="setStore($event)" [disabled]="loading()" aria-label="Магазин отчёта">
           <option value="">Все магазины</option>
           @for (s of storeOptions(); track s.id) {
-            <option [value]="s.id">{{ storeLabel(s) }}</option>
+            <option [value]="s.id">{{ s.label }}</option>
           }
         </select>
       </label>
@@ -24,7 +24,7 @@
     }
   }
   <div class="spacer"></div>
-  @if (!storeMode && date) {
+  @if (canWriteoff() && date) {
     <button type="button" class="btn" (click)="woOpen.set(true)" [disabled]="loading()"
             title="Списать сырьё по техкартам этого отчёта — вручную, с предпросмотром остатков и подтверждением">
       📦 Списать со склада
@@ -186,11 +186,13 @@
 } @else if (!documents().length) {
   <section class="panel no-print">
     <p class="empty">
-      <b>{{ storeMode ? 'Вашего заказа на эту дату нет' : 'Заказов за эту дату нет' }}</b>
-      @if (storeMode) {
-        Отчёт-отгрузка строится по сохранённому заказу вашего магазина на выбранную доставку.
+      @if (waitingForShipment()) {
+        <b>Заказ подтверждён. Ожидается отгрузка</b>
+        Накладная появится после отправки товара.
+      } @else if (storeMode || storeId() != null) {
+        <b>У этого магазина нет документа на выбранную дату</b>
       } @else {
-        Отчёт-отгрузка строится по сохранённым заказам магазинов на выбранную доставку.
+        <b>Заказов за эту дату нет</b>
       }
     </p>
   </section>
@@ -221,12 +223,15 @@
           @if (doc.issuedAt) {
             <span class="badge blue" [title]="'Цены и состав зафиксированы ' + stamp(doc.issuedAt)">зафиксирован</span>
           }
+          @if (doc.draft) { <span class="badge amber">черновик</span> }
           @if (doc.editedAt) {
             <span class="badge amber" [title]="doc.editReason || 'Правка выписанного документа'">
               изменён {{ stamp(doc.editedAt) }} · {{ doc.editedLogin }}
             </span>
           }
-          @if (!storeMode && auth.isAdmin() && doc.issuedAt) {
+          @if (isShipment(doc)) {
+            <span class="badge green">по фактической погрузке</span>
+          } @else if (!storeMode && auth.isAdmin() && doc.issuedAt) {
             <button type="button" class="btn" (click)="openDocEdit(doc)"
                     title="Правка выписанного документа: каждое изменение попадёт в журнал">✎ Изменить документ</button>
           }
@@ -250,7 +255,7 @@
         </div>
       </section>
 
-      <h2 class="doc-title">Otpremnica</h2>
+      <h2 class="doc-title">Otpremnica{{ doc.draft ? ' · NACRT' : '' }}</h2>
 
       <table class="doc-table">
         <colgroup>
@@ -281,6 +286,9 @@
               <td class="num">{{ $index + 1 }}</td>
               <td class="name">
                 <span class="line-name">{{ line.name }}</span>
+                @for (batch of line.batches; track $index) {
+                  <small class="batch-label">{{ batch.label }}</small>
+                }
                 @if (!storeMode) {
                   <button type="button" class="line-edit no-print" (click)="editRecipe(line.nodeId)"
                           title="Редактировать рецептуру" aria-label="Редактировать рецептуру">✎</button>
@@ -327,7 +335,7 @@
   }
 }
 
-@if (woOpen() && date) {
+@if (woOpen() && canWriteoff() && date) {
   <app-delivery-writeoff
     [date]="date"
     [storeId]="storeId() ?? null"

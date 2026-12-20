@@ -1,11 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { accountingAccess } from '../services/accounting-guards';
 import { PoolClient } from 'pg';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { config } from '../config';
 import { ApiError, optNum, reqArr, reqNum, reqStr, wrap } from '../http';
-import { applyMovement } from '../services/stock';
+import { checkParts, lotFields, lotInput, lotParts, type LotPart } from '../services/lot-parts';
+import { applyMovement, receiveWithLot, revalueCoveredStock, type MoveInput } from '../services/stock';
 import { loadUnits, toBaseCross, loadProductConv, type ProdConv } from '../services/expansion';
 import { auditTx, type Actor } from '../services/audit';
 
@@ -20,6 +22,12 @@ export interface WaybillInItem {
   price: number | null;
   /** Ставка PDV в % (5/10/20); null — без НДС / нет данных. */
   vatRate?: number | null;
+  supplierBatch?: string;
+  expiresOn?: string;
+  receivedOn?: string;
+  noExpiry?: boolean;
+  held?: boolean;
+  parts?: LotPart[];
 }
 
 export interface WaybillInHead {
@@ -78,7 +86,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
                              currency, supplier_pib, total_net, total_vat, total_gross,
                              doc_total_net, doc_total_vat, doc_total_gross,
                              accepted_by, accepted_login, accepted_at)
-       values ($1, $2, coalesce($3::date, current_date), $4, $5, $6, $7, $8,
+       values ($1, $2, coalesce($3::date, (now() at time zone 'Europe/Belgrade')::date), $4, $5, $6, $7, $8,
                coalesce($9, 'RSD'), $10, $11, $12, $13, $14, $15, $16,
                $17, $18, now())
        returning id`,
@@ -102,19 +110,25 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
     throw e;
   }
 
-  const movesToApply: { productId: number; qtyBase: number; costBase: number }[] = [];
+  if (!items.length) throw new ApiError(400, 'Добавьте строки накладной');
+  if (config.pilot) await client.query(
+    'select id from materials where id=any($1::int[]) order by id for share', [items.map(i => i.productId)]);
+  const movesToApply: { productId: number; qtyBase: number; costBase: number;
+    itemId: number; part: LotPart }[] = [];
   for (const it of items) {
-    if (it.qty <= 0) throw new ApiError(400, 'Количество должно быть > 0');
+    if (!Number.isFinite(it.price ?? 0) || (it.price ?? 0)<0) throw new ApiError(400, 'Цена не может быть отрицательной');
+    if (!Number.isFinite(it.qty) || it.qty <= 0) throw new ApiError(400, 'Количество должно быть > 0');
     // склад принимает строго базовые единицы (г/мл/шт): перевод «kg с бумаги -> г» делает импорт
     const u = units.get(it.unitId);
     if (!u) throw new ApiError(400, `Единица #${it.unitId} не найдена — приход только в базовых единицах (г/мл/шт)`);
-    if (u.factor !== 1) throw new ApiError(400, `Приход в «${it.unitId}» запрещён: хранение только в базовых (г/мл/шт)`);
+    if (!config.pilot && u.factor !== 1) throw new ApiError(400, `Приход в «${it.unitId}» запрещён: хранение только в базовых (г/мл/шт)`);
     // базовая единица продукта + его коэффициенты пересчёта размерностей — для перевода и проверки
     const { rows: pr } = await client.query(
-      'select name, unit_id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials where id = $1',
+      'select name, active, shelf_life_days, unit_id, g_per_pcs::float8 as gp, ml_per_pcs::float8 as mp, g_per_ml::float8 as gm from materials where id = $1',
       [it.productId]
     );
     if (!pr.length) throw new ApiError(400, `Продукт #${it.productId} не найден`);
+    if (config.pilot && !pr[0].active) throw new ApiError(409, 'Верните материал из архива перед приёмкой');
     const conv: ProdConv = {
       gPerPcs: pr[0].gp == null ? null : Number(pr[0].gp),
       mlPerPcs: pr[0].mp == null ? null : Number(pr[0].mp),
@@ -141,21 +155,39 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
       throw e;
     }
     // себестоимость за каноничную базовую единицу — из денег строки (работает и при кросс-размерном приходе)
+    if (config.pilot) qtyBase = Number(qtyBase.toFixed(9));
+    if (!(qtyBase>0) || !Number.isFinite(qtyBase)) throw new ApiError(400, 'Проверьте коэффициент пересчёта');
     const money = it.qty * (it.price ?? 0);
     const costBase = qtyBase > 0 ? money / qtyBase : 0;
     const vatAmount = round2((money * (it.vatRate ?? 0)) / 100);
 
-    await client.query(
-      'insert into waybill_items (waybill_id, product_id, qty, unit_id, price, vat_rate, vat_amount) values ($1,$2,$3,$4,$5,$6,$7)',
-      [waybillId, it.productId, it.qty, it.unitId, it.price ?? 0, it.vatRate ?? null, vatAmount]
+    const { rows: [item] } = await client.query(
+      `insert into waybill_items (waybill_id, product_id, qty, unit_id, price, vat_rate, vat_amount,
+                                  stock_unit_id, stock_qty, conversion_factor, stock_unit_cost)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9::numeric / $3::numeric,$10) returning id`,
+      [waybillId, it.productId, it.qty, it.unitId, it.price ?? 0, it.vatRate ?? null, vatAmount,
+        config.pilot ? pr[0].unit_id : null, config.pilot ? qtyBase : null, config.pilot ? costBase : null]
     );
-    movesToApply.push({ productId: it.productId, qtyBase, costBase });
+    const parts = config.pilot && it.parts ? lotParts(it.parts)
+      : [{ qty: it.qty, price: it.price ?? 0, ...lotFields({ ...it }) }];
+    if (config.pilot) {
+      await checkParts(client, parts, it.qty, it.price ?? 0, pr[0].shelf_life_days, it.qty);
+    }
+    // Последней части достаётся остаток округления складского количества.
+    let remaining = qtyBase;
+    for (const [index, part] of parts.entries()) {
+      const amount = index === parts.length-1 ? remaining : Number((qtyBase * part.qty / it.qty).toFixed(9));
+      if (amount <= 0) throw new ApiError(400, 'Слишком малая часть для выбранной единицы');
+      remaining = Number((remaining-amount).toFixed(9));
+      movesToApply.push({ productId: it.productId, qtyBase: amount,
+        costBase: part.qty * part.price / amount, itemId: item.id, part });
+    }
   }
 
   // Склад блокируем строго по возрастанию product_id: две накладные с общими
   // товарами в разном порядке строк иначе упираются в дедлок PostgreSQL.
   for (const m of [...movesToApply].sort((a, b) => a.productId - b.productId)) {
-    await applyMovement(client, {
+    const move: MoveInput = {
       productId: m.productId,
       type: 'receipt',
       delta: m.qtyBase,
@@ -164,7 +196,14 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
       docId: waybillId,
       comment: `Приход по накладной №${head.number}`,
       actor: head.actor ?? null,
-    });
+    };
+    if (config.pilot) {
+      await receiveWithLot(client, { ...move, receivedOn: m.part.receivedOn,
+        waybillItemId: m.itemId, supplierBatch: m.part.supplierBatch, expiresOn: m.part.expiresOn,
+        noExpiry: m.part.noExpiry, held: m.part.held, documentQty: m.part.qty, documentPrice: m.part.price });
+    } else {
+      await applyMovement(client, move);
+    }
   }
   return waybillId;
 }
@@ -269,6 +308,17 @@ waybillsRouter.get(
     if (!head.length) throw new ApiError(404, 'Накладная не найдена');
     const { rows: items } = await pool.query(
       `select i.id, i.product_id as "productId", p.name as "productName",
+              i.stock_unit_id as "stockUnitId", i.stock_qty::float8 as "stockQty",
+              round(i.qty*i.price,2)::float8 as "lineNet",
+              (round(i.qty*i.price,2)-i.qty*i.price)::float8 as "roundingDelta",
+              (i.stock_qty is null) as "needsReview",
+              i.conversion_factor::float8 as "conversionFactor", i.stock_unit_cost::float8 as "stockUnitCost",
+              (select coalesce(json_agg(json_build_object('id', l.id, 'qty', l.qty, 'qtyLeft', l.qty_left,
+                  'supplierBatch', l.supplier_batch, 'expiresOn', l.expires_on, 'expirySource', l.expiry_source,
+                  'receivedOn',l.received_on,'unitCost',l.unit_cost,'held',l.held,
+                  'documentQty',l.document_qty,'documentPrice',l.document_price,
+                  'status', l.status, 'location', l.location_code) order by l.id), '[]')
+                 from stock_lots l where l.waybill_item_id = i.id) as lots,
               i.qty::float8 as qty, i.unit_id as "unitId", u.code as "unitCode",
               i.price::float8 as price, i.vat_rate::float8 as "vatRate", i.vat_amount::float8 as "vatAmount"
          from waybill_items i
@@ -293,11 +343,13 @@ waybillsRouter.get(
  */
 waybillsRouter.post(
   '/',
+  accountingAccess('receive'),
   wrap(async (req, res) => {
     const number = reqStr(req.body, 'number');
     const supplier = typeof req.body.supplier === 'string' ? req.body.supplier.trim() : '';
     const docDate = typeof req.body.docDate === 'string' ? req.body.docDate : null;
     const items = reqArr(req.body, 'items').map((it) => ({
+      ...lotInput(it),
       productId: reqNum(it, 'productId'),
       qty: reqNum(it, 'qty'),
       unitId: reqNum(it, 'unitId'),
@@ -337,8 +389,11 @@ export async function postWaybill(
  */
 waybillsRouter.post(
   '/:id/reverse',
+  accountingAccess('reverse'),
   wrap(async (req, res) => {
-    const affected = await reverseWaybill(Number(req.params.id), req.user);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (config.pilot && !reason) throw new ApiError(400, 'Укажите причину отмены прихода');
+    const affected = await reverseWaybill(Number(req.params.id), req.user, tx, reason);
     res.json({ ok: true, productsRecalculated: affected });
   })
 );
@@ -349,14 +404,15 @@ waybillsRouter.post(
  * иначе отменённая цена навсегда отравляет avg_cost.
  * runTx — исполнитель транзакции; в тестах подставляют in-memory фейк, по умолчанию настоящая tx через pool.
  */
-export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typeof tx = tx): Promise<number> {
+export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typeof tx = tx, reason = ''): Promise<number> {
   return runTx(async (c) => {
     const { rows: st } = await c.query('select id, number, status from waybills where id = $1 for update', [waybillId]);
     if (!st.length) throw new ApiError(404, 'Накладная не найдена');
     if (st[0].status === 'reversed') throw new ApiError(409, 'Накладная уже отменена');
 
     const { rows: items } = await c.query(
-      `select i.product_id as "productId", i.qty::float8 as qty, i.unit_id as "unitId", p.unit_id as "baseUnitId"
+      `select i.id, i.product_id as "productId", i.qty::float8 as qty, i.unit_id as "unitId", p.unit_id as "baseUnitId",
+              i.stock_qty as "stockQty", i.stock_unit_id as "stockUnitId"
          from waybill_items i join materials p on p.id = i.product_id where i.waybill_id = $1`,
       [waybillId]
     );
@@ -365,10 +421,34 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
     const units = await loadUnits(c);
     const convMap = await loadProductConv(c);
     const productIds = [...new Set(items.map((i) => i.productId as number))].sort((a, b) => a - b);
-    await c.query('select 1 from stock where product_id = any($1::int[]) for update', [productIds]);
-
+    await c.query('select 1 from stock where product_id = any($1::int[]) order by product_id for update', [productIds]);
     // 1) сторнируем приход (с проверкой, что товар ещё не растащен со склада)
     for (const it of items) {
+      if (it.stockQty != null) {
+        if (it.stockUnitId !== it.baseUnitId) throw new ApiError(409, 'Сменилась складская единица. Требуется сверка');
+        const { rows: lots } = await c.query(
+          `select l.id, l.qty, l.unit_cost, l.qty_left=l.qty and l.status='active' and l.reserved_qty=0
+             and l.location_code='central' and l.doc_type='waybill' and l.doc_id=$3
+             and exists(select 1 from movements mv where mv.lot_id=l.id and mv.type='receipt'
+                  and mv.doc_type='waybill' and mv.doc_id=$3 and mv.qty=l.qty)
+             and not exists(select 1 from movements mv where mv.lot_id=l.id and mv.type<>'receipt')
+             and not exists(select 1 from pilot_lot_acts a where a.lot_id=l.id and a.kind='surplus') as intact
+           from stock_lots l where waybill_item_id=$1 and product_id=$2 order by id for update`,
+          [it.id, it.productId, waybillId]);
+        const total = lots.reduce((sum, l) => sum+Number(l.qty), 0);
+        if (!lots.length || lots.some(l => !l.intact) || Math.abs(total-Number(it.stockQty))>1e-9) {
+          throw new ApiError(409, 'Партия уже использована, зарезервирована или расходится с накладной');
+        }
+        for (const lot of lots) {
+          await c.query("update stock_lots set qty_left=0, status='reversed' where id=$1", [lot.id]);
+          await applyMovement(c, {
+            productId: it.productId, type: 'writeoff', delta: -Number(lot.qty), unitCost: Number(lot.unit_cost),
+            docType: 'waybill', docId: waybillId, lotId: lot.id, comment: `Отмена накладной №${st[0].number}`, actor,
+          });
+        }
+        continue;
+      }
+      if (config.pilot) throw new ApiError(409, 'У прежнего прихода нет снимка пересчёта. Требуется сверка');
       const qtyBase = toBaseCross(it.qty, it.unitId, it.baseUnitId, units, convMap.get(it.productId));
       await applyMovement(c, {
         productId: it.productId,
@@ -400,6 +480,10 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
     //    (приход и сторно) выбрасываются — иначе сторно одной отмены, проигранное при
     //    пересчёте другой, заново отравляет средневзвешенную цену
     for (const pid of productIds) {
+      if (config.pilot) {
+        await revalueCoveredStock(c, pid);
+        continue;
+      }
       const { rows: mv } = await c.query(
         `select type, qty::float8 as qty, unit_cost::float8 as cost from movements
           where product_id = $1
@@ -427,7 +511,7 @@ export async function reverseWaybill(waybillId: number, actor: Actor, runTx: typ
       entity: 'waybill',
       entityId: waybillId,
       title: `Накладная №${st[0].number}`,
-      details: { productsRecalculated: productIds.length },
+      details: { productsRecalculated: productIds.length, reason, before: 'posted', after: 'reversed' },
     });
 
     return productIds.length;

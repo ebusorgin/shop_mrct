@@ -7,6 +7,8 @@
  * PDV — 20%.
  */
 import { pool } from '../db';
+import { config } from '../config';
+import { accountingLines } from './accounting-lines';
 import { deliveryWindows } from './order-window';
 
 export const VAT_RATE = 20;
@@ -83,14 +85,14 @@ export interface StoreStats {
 }
 
 /** Сумма заказа в деньгах: та же формула, что в отчёте-отгрузке (с учётом базы цены фасовки). */
-const LINE_NET = `case pk.price_basis
+const LINE_NET = `case i.price_basis
                     when 'portion' then i.qty
-                    when 'piece' then case when u.dimension = 'count' then i.qty * pk.qty_base else i.qty end
-                    else case u.dimension
-                           when 'count' then i.qty * pk.qty_base
-                           else i.qty * pk.qty_base / 1000.0
+                    when 'piece' then case when i.dimension = 'count' then i.qty * i.qty_base else i.qty end
+                    else case i.dimension
+                           when 'count' then i.qty * i.qty_base
+                           else i.qty * i.qty_base / 1000.0
                          end
-                  end * pk.price`;
+                  end * i.price`;
 
 const round2 = (value: unknown): number => Math.round(Number(value ?? 0) * 100) / 100;
 
@@ -308,6 +310,19 @@ function buildTopProducts(lines: ProductTrendLine[]): StoreTopProduct[] {
 }
 
 export async function storeStats(storeId: number): Promise<StoreStats> {
+  // Число заказов включает открытые. Для фактических сумм и дат берём
+  // документ, в том числе его НДС с округлением каждой строки при выписке.
+  const daily = config.pilot ? `
+    select o.delivery_date,d.net,d.vat
+      from store_orders o left join order_documents d on d.store_id=o.store_id and d.delivery_date=o.delivery_date
+     where o.store_id=$1 and (d.id is not null or exists (
+       select 1 from store_order_items i where i.order_id=o.id))` : `
+    select o.delivery_date,sum(${LINE_NET}) as net,null::numeric as vat
+      from store_orders o join ${accountingLines()}
+     where o.store_id=$1 group by o.delivery_date`;
+  const sales = `from store_orders o join ${accountingLines()}
+                 where o.store_id=$1 ${config.pilot ? 'and i.issued' : ''}`;
+  const amount = config.pilot ? `round((${LINE_NET})::numeric,2)` : LINE_NET;
   const [totals, monthly, trends, recent, users, windows] = await Promise.all([
     pool.query<{
       total: number;
@@ -317,41 +332,25 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
       lastDate: string | null;
       net: number;
       net30: number;
+      vat: number | null;
+      deliveries: number;
     }>(
-      `with line as (
-         select o.delivery_date, sum(${LINE_NET}) as net
-           from store_orders o
-           join store_order_items i on i.order_id = o.id
-           join product_skus pk on pk.id = i.packaging_id
-           join products tc on tc.id = pk.product_id
-           join units u on u.id = tc.unit_id
-          where o.store_id = $1
-          group by o.delivery_date
-       )
-       select count(*)::int as total,
+      `with line as (${daily})
+       select count(*)::int as total, count(net)::int as deliveries, sum(vat)::float8 as vat,
               count(*) filter (where delivery_date between current_date - 30 and current_date)::int as last30,
               count(*) filter (where delivery_date between current_date - 90 and current_date)::int as last90,
-              to_char(min(delivery_date), 'YYYY-MM-DD') as "firstDate",
-              to_char(max(delivery_date), 'YYYY-MM-DD') as "lastDate",
+              to_char(min(delivery_date) filter (where net is not null), 'YYYY-MM-DD') as "firstDate",
+              to_char(max(delivery_date) filter (where net is not null), 'YYYY-MM-DD') as "lastDate",
               coalesce(sum(net), 0)::float8 as net,
               coalesce(sum(net) filter (where delivery_date between current_date - 30 and current_date), 0)::float8 as net30
          from line`,
       [storeId]
     ),
     pool.query<{ month: string; orders: number; net: number }>(
-      `with line as (
-         select o.delivery_date, sum(${LINE_NET}) as net
-           from store_orders o
-           join store_order_items i on i.order_id = o.id
-           join product_skus pk on pk.id = i.packaging_id
-           join products tc on tc.id = pk.product_id
-           join units u on u.id = tc.unit_id
-          where o.store_id = $1
-          group by o.delivery_date
-       ), by_month as (
+      `with line as (${daily}), by_month as (
          select to_char(date_trunc('month', delivery_date), 'YYYY-MM') as month,
                 count(*)::int as orders, sum(net) as net
-           from line
+           from line where net is not null
           group by 1
        )
        select to_char(g, 'YYYY-MM') as month,
@@ -364,18 +363,13 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
       [storeId]
     ),
     pool.query<ProductTrendLine>(
-      `select tc.id::int as "cardId", tc.name, coalesce(tc.name_sr, '') as "nameSr",
+      `select i.product_id as "cardId", i.name, coalesce(i.name_sr, '') as "nameSr",
               to_char(o.delivery_date, 'YYYY-MM-DD') as "deliveryDate",
               sum(i.qty)::int as packages,
-              sum(${LINE_NET})::float8 as net
-         from store_orders o
-         join store_order_items i on i.order_id = o.id
-         join product_skus pk on pk.id = i.packaging_id
-         join products tc on tc.id = pk.product_id
-         join units u on u.id = tc.unit_id
-        where o.store_id = $1
-        group by tc.id, tc.name, tc.name_sr, o.delivery_date
-        order by tc.id, o.delivery_date`,
+              sum(${amount})::float8 as net
+         ${sales}
+        group by i.product_id, i.name, i.name_sr, o.delivery_date
+        order by i.product_id, o.delivery_date`,
       [storeId]
     ),
     pool.query<{
@@ -390,14 +384,9 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
          select o.id, o.delivery_date,
                 sum(i.qty)::int as packages,
                 count(*)::int as positions,
-                sum(case when u.dimension = 'mass' then i.qty * pk.qty_base else 0 end)::float8 as weight_g,
-                sum(${LINE_NET}) as net
-           from store_orders o
-           join store_order_items i on i.order_id = o.id
-           join product_skus pk on pk.id = i.packaging_id
-           join products tc on tc.id = pk.product_id
-           join units u on u.id = tc.unit_id
-          where o.store_id = $1
+                sum(case when i.dimension = 'mass' then i.qty * i.qty_base else 0 end)::float8 as weight_g,
+                sum(${amount}) as net
+           ${sales}
           group by o.id, o.delivery_date
        )
        select id, to_char(delivery_date, 'YYYY-MM-DD') as "deliveryDate",
@@ -423,6 +412,7 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
   const t = totals.rows[0];
   const total = Number(t?.total ?? 0);
   const net = round2(t?.net);
+  const vat = t?.vat ?? round2(net * VAT_RATE / 100);
   const next = windows.windows.find((window) => window.date >= windows.today) ?? null;
   const { rows: nextOrder } = next
     ? await pool.query('select 1 from store_orders where store_id = $1 and delivery_date = $2', [
@@ -441,10 +431,10 @@ export async function storeStats(storeId: number): Promise<StoreStats> {
     },
     revenue: {
       net,
-      vat: round2((net * VAT_RATE) / 100),
-      gross: round2(net + (net * VAT_RATE) / 100),
+      vat,
+      gross: round2(net + vat),
       last30Net: round2(t?.net30),
-      avgNet: total ? round2(net / total) : 0,
+      avgNet: t?.deliveries ? round2(net / t.deliveries) : 0,
     },
     nextDelivery: next
       ? { date: next.date, open: next.open, hasOrder: nextOrder.length > 0 }

@@ -25,7 +25,7 @@ declare global {
   }
 }
 
-export const SESSION_COOKIE = 'mix_session';
+export const SESSION_COOKIE = config.pilot ? '__Host-mixpilot_session' : 'mix_session';
 
 // ---------- пароли ----------
 
@@ -201,6 +201,7 @@ export const requireStore: RequestHandler = (req: Request, res: Response, next: 
 export async function ensureAdminUser(): Promise<void> {
   const { rows } = await pool.query('select count(*)::int as c from users');
   if (Number(rows[0].c) > 0) return;
+  if (config.pilot) throw new Error('Сначала подготовьте пользователей стенда через db:seed');
 
   const login = (config.authAdminLogin || 'admin').trim().toLowerCase();
   const generated = !config.authAdminPassword;

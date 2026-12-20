@@ -4,6 +4,8 @@
  * ставка PDV задаётся параметром отчёта (по умолчанию 20 %).
  * storeId = null — документы по всем магазинам, у которых есть заказ на дату.
  */
+import { config } from '../config';
+import { editVersionSql } from './order-version';
 import { pool } from '../db';
 import { ensureDeliveryDocNumbers } from './order-numbering';
 import { sheetLineOrderForDate } from './google-sheet';
@@ -37,6 +39,8 @@ export function reportSupplier(prod: ProductionSettings): ReportSupplier {
 }
 
 export interface ReportLine {
+  /** Партии погрузки из зафиксированной накладной. Количество всегда в упаковках. */
+  batches?: { batchId: number; qty: number; expiresOn: string; label: string }[];
   /** id фасовки — стабильный ключ строки для ручного порядка (в печать не выводится). */
   packagingId: number;
   /** id рецептуры (узла карты производства) — для быстрого перехода в редактор. */
@@ -66,6 +70,8 @@ export interface ReportLine {
 }
 
 export interface ReportDoc {
+  orderVersion?: string;
+  draft?: boolean;
   /** id заказа магазина — по нему сохраняется ручной порядок строк. */
   orderId: number;
   /** Магазин документа (для фильтра в шапке отчёта). */
@@ -97,6 +103,7 @@ export interface ReportDoc {
 export type ReportPriceMode = 'sale' | 'cost';
 
 interface ReportRow {
+  orderVersion: string;
   orderId: number;
   packagingId: number;
   /** id рецептуры — строки отчёта ссылаются на карточку производства. */
@@ -139,6 +146,13 @@ function round2(n: number): number {
 
 export type ReportLang = 'ru' | 'en' | 'sr';
 
+function batchLabel(id: number, qty: number, expiresOn: string, lang: ReportLang): string {
+  const date = expiresOn.split('-').reverse().join('.');
+  if (lang === 'ru') return `Партия №${id} · ${qty} уп. · годен до ${date}`;
+  if (lang === 'en') return `Batch #${id} · ${qty} ${qty === 1 ? 'pack' : 'packs'} · expires ${date}`;
+  return `Serija br. ${id} · ${qty} pak. · rok upotrebe ${date}`;
+}
+
 function renderIssuedDocument(
   doc: IssuedDocument,
   priceMode: ReportPriceMode,
@@ -160,6 +174,11 @@ function renderIssuedDocument(
     return {
       packagingId: l.packagingId,
       nodeId: l.nodeId,
+      ...(l.batches?.length ? {
+        batches: l.batches.map(({ batchId, qty, expiresOn }) => ({
+          batchId, qty, expiresOn, label: batchLabel(batchId, qty, expiresOn, lang),
+        })),
+      } : {}),
       name,
       unit,
       qty,
@@ -211,15 +230,15 @@ export async function orderReport(
   lang: ReportLang = 'sr',
   /** true — отдавать себестоимость строк (только офисный отчёт, для маржи). */
   includeCost = false
-): Promise<{ documents: ReportDoc[] }> {
+): Promise<{ documents: ReportDoc[]; pendingStoreIds?: number[] }> {
   // До выписки номера выстраиваются в порядке печати; после выписки заморожены
   // снапшотом order_documents (его делает планировщик в 23:59 дня доставки).
   await ensureDeliveryDocNumbers(deliveryDate);
   const supplier = reportSupplier(await productionSettings());
   const issued = await loadIssuedDocuments(deliveryDate, storeId);
-  if (issued.length) {
-    return { documents: issued.map((d) => renderIssuedDocument(d, priceMode, lang, includeCost)) };
-  }
+  const fixed = issued.map(d => renderIssuedDocument(d, priceMode, lang, includeCost));
+  if (fixed.length && (!config.pilot || storeId != null)) return { documents: fixed };
+  const issuedStores = new Set(issued.map(d => d.storeId));
   const { rows } = await pool.query<ReportRow>(
     `select o.id as "orderId",
             o.doc_no as "docNo",
@@ -227,7 +246,7 @@ export async function orderReport(
             i.packaging_id as "packagingId",
             tc.id as "nodeId",
             to_char(o.delivery_date, 'YYYY-MM-DD') as "deliveryDate",
-            o.updated_at as "savedAt",
+            o.updated_at as "savedAt", ${editVersionSql} as "orderVersion",
             s.id as "storeId", s.code as "storeCode", s.name as "storeName",
             s.address as "storeAddress", s.pib as "storePib",
             s.mbr as "storeMbr", s.account_no as "storeAccount",
@@ -253,6 +272,7 @@ export async function orderReport(
        left join product_catalogs pc on pc.id = tc.catalog_id
        join units u on u.id = tc.unit_id
       where o.delivery_date = $1::date
+        ${config.pilot ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
         and ($2::int is null or o.store_id = $2)
       order by s.code,
                coalesce(array_position(o.line_order, i.packaging_id), 2147483647),
@@ -262,9 +282,11 @@ export async function orderReport(
 
   const docs = new Map<number, ReportDoc>();
   for (const r of rows) {
+    if (issuedStores.has(r.storeId)) continue;
     let doc = docs.get(r.orderId);
     if (!doc) {
       doc = {
+        draft: config.pilot,
         orderId: r.orderId,
         storeId: r.storeId,
         // Номер — год и порядковый номер внутри года (2027-1, 2027-2…);
@@ -272,6 +294,7 @@ export async function orderReport(
         number: `${r.docYear ?? r.deliveryDate.slice(0, 4)}-${r.docNo ?? r.orderId}`,
         deliveryDate: r.deliveryDate,
         savedAt: r.savedAt,
+        ...(config.pilot ? { orderVersion:r.orderVersion } : {}),
         supplier,
         buyer: {
           name: r.storeName,
@@ -347,5 +370,17 @@ export async function orderReport(
     }
   }
 
-  return { documents: [...docs.values()] };
+  const documents = [...fixed, ...docs.values()];
+  if (fixed.length) documents.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
+  if (config.pilot) {
+    // Подтверждённый заказ не подменяем черновиком. Для кабинета магазина
+    // выборка ограничена ровно той же точкой, что и документы.
+    const { rows: pending } = await pool.query<{store_id:number}>(`
+      select o.store_id from store_orders o join pilot_order_versions v on v.order_id=o.id and v.confirmed
+      where o.delivery_date=$1 and ($2::int is null or o.store_id=$2)
+        and not exists(select 1 from order_documents d where d.order_id=o.id)
+      order by o.store_id`, [deliveryDate, storeId]);
+    if (pending.length) return { documents, pendingStoreIds: pending.map(p => p.store_id) };
+  }
+  return { documents };
 }

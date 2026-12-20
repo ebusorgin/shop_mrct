@@ -1,3 +1,4 @@
+import { isPilot } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -8,14 +9,15 @@ import { Movement, NearExpiryRow } from '../core/models';
 import { fmtDateTime, fmtQty, httpErr } from '../core/format';
 import { StockItemsComponent } from '../shared/stock-items.component';
 import { TareStockComponent } from '../shared/tare-stock.component';
+import { FinishedStockComponent } from '../shared/finished-stock.component';
 import { TabItem, TabStripComponent } from '../shared/tab-strip.component';
 
-type Tab = 'items' | 'journal' | 'shelf' | 'tare';
+type Tab = 'items' | 'journal' | 'shelf' | 'tare' | 'finished';
 
 @Component({
   selector: 'app-stock',
   standalone: true,
-  imports: [CommonModule, FormsModule, StockItemsComponent, TareStockComponent, TabStripComponent, RouterLink],
+  imports: [CommonModule, FormsModule, StockItemsComponent, TareStockComponent, FinishedStockComponent, TabStripComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .red { color: var(--red); }
@@ -50,8 +52,10 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
       <div class="panel tab-panel">
         <div class="row" style="align-items:center">
           <div class="muted" style="flex:1;font-size:12px">
-            Остаток раскладывается по партиям FIFO: расход сначала «съедает» самую старую партию,
-            поэтому новая партия не продлевает срок старой. Считаем по приходам из проведённых накладных.
+            @if (pilot) {
+              Сначала расходуются доступные партии с ближайшим сроком. В день истечения и при неизвестном сроке расход заблокирован.
+              Бессрочные партии расходуются в порядке поступления.
+            } @else { Сроки рассчитаны по приходам в порядке FIFO. }
           </div>
           <button class="btn sm" [disabled]="shelfBusy()" (click)="loadShelf()">⟳ Обновить</button>
           <a class="btn sm primary" [routerLink]="wbLink" [queryParams]="wbQp">+ Принять товар</a>
@@ -60,19 +64,20 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
         <hr class="hr" />
         <table class="tbl">
           <tr><th>Продукт</th><th class="num">Остаток партии</th><th>Дата прихода</th><th>Истекает</th><th class="num">Дней</th><th>Статус</th><th></th></tr>
-          @for (r of shelf(); track r.productId + r.receiptDate) {
+          @for (r of shelf(); track r.lotId ?? (r.productId + r.receiptDate)) {
             <tr>
-              <td><b>{{ r.name }}</b></td>
+              <td><b>{{ r.name }}</b>@if (r.lotId) { <br><small>№{{ r.lotId }} · {{ r.supplierBatch || 'серия неизвестна' }}</small> }</td>
               <td class="num">{{ fmtQty(r.qty, r.unitCode) }}</td>
               <td class="nw muted">{{ r.receiptDate }}</td>
-              <td class="nw">{{ r.expiryDate }}</td>
-              <td class="num" [class.red]="r.expiryDays < 0">{{ r.expiryDays }}</td>
+              <td class="nw">{{ r.expiryDate ?? 'неизвестен' }}</td>
+              <td class="num" [class.red]="r.expiryDays != null && r.expiryDays < 0">{{ r.expiryDays ?? '—' }}</td>
               <td>
                 @if (r.status === 'expired') { <span class="badge red">просрочен</span> }
+                @else if (r.status === 'unknown') { <span class="badge gray">нужно уточнить срок</span> }
                 @else { <span class="badge amber">скоро · {{ r.expiryDays }} дн.</span> }
               </td>
               <td style="white-space:nowrap">
-                <button class="btn sm" (click)="showMovements(r.name)">движения партии</button>
+                <button class="btn sm" (click)="showMovements(r.name, r.lotId)">движения партии</button>
                 <a class="btn sm" [routerLink]="wbLink" [queryParams]="wbQp">приход</a>
               </td>
             </tr>
@@ -82,6 +87,13 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
             }
           }
         </table>
+      </div>
+    }
+
+    <!-- ================= ГОТОВАЯ ПРОДУКЦИЯ (пилот) ================= -->
+    @if (tab() === 'finished') {
+      <div class="tab-panel tab-body">
+        <app-finished-stock />
       </div>
     }
 
@@ -100,9 +112,9 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
             </select>
           </label>
         </div>
-        @if (jProduct) {
+        @if (jProduct || jLot) {
           <div class="row" style="align-items:center;margin-top:8px">
-            <span class="badge blue">позиция: {{ jProduct }}</span>
+            <span class="badge blue">{{ jLot ? 'Партия №' + jLot : jProduct }}</span>
             <button class="btn sm" (click)="clearProductFilter()">сбросить фильтр</button>
           </div>
         }
@@ -121,7 +133,7 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
               </td>
               <td class="num">{{ m.qty > 0 ? '+' : '' }}{{ fmtQty(m.qty, m.unitCode, true) }}</td>
               <td class="muted">{{ m.docType ?? '—' }} @if (m.docId) { #{{ m.docId }}}</td>
-              <td class="muted">{{ m.comment }}</td>
+              <td class="muted">@if (m.lotId) { <small>Партия №{{ m.lotId }}</small><br> }{{ m.comment }}</td>
             </tr>
           } @empty { <tr class="empty"><td colspan="7">нет движений</td></tr> }
         </table>
@@ -130,6 +142,7 @@ type Tab = 'items' | 'journal' | 'shelf' | 'tare';
   `,
 })
 export class StockComponent implements OnInit {
+  readonly pilot = isPilot;
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -143,6 +156,7 @@ export class StockComponent implements OnInit {
     { id: 'items', label: 'Остатки и номенклатура', icon: '📦' },
     { id: 'tare', label: 'Тара', icon: '🧰' },
     { id: 'shelf', label: 'Сроки годности', icon: '⏳' },
+    ...(isPilot ? [{ id: 'finished', label: 'Готовая продукция', icon: '🏭' }] : []),
     { id: 'journal', label: 'Журнал движений', icon: '📜' },
   ];
 
@@ -156,6 +170,7 @@ export class StockComponent implements OnInit {
   jType = '';
   /** фильтр журнала по позиции: приходит из «истории» остатков и из предупреждений панели */
   jProduct = '';
+  jLot = '';
 
   fmtQty = fmtQty;
   fmtWhen = fmtDateTime;
@@ -169,12 +184,13 @@ export class StockComponent implements OnInit {
         this.tab.set('items');
         this.err.set('');
         this.msg.set('');
-      } else if (t === 'journal' || t === 'shelf' || t === 'tare') {
+      } else if (t === 'journal' || t === 'shelf' || t === 'tare' || (t === 'finished' && this.pilot)) {
         this.tab.set(t);
         this.err.set('');
         this.msg.set('');
       }
       if (typeof p['type'] === 'string') this.jType = p['type'];
+      this.jLot = typeof p['lotId'] === 'string' ? p['lotId'] : '';
       this.jProduct = typeof p['product'] === 'string' ? p['product'] : '';
       if (this.tab() === 'journal') this.loadJournal();
       if (this.tab() === 'shelf' && !this.shelf().length) this.loadShelf();
@@ -183,6 +199,7 @@ export class StockComponent implements OnInit {
 
   go(id: string): void {
     const t = id as Tab;
+    if (t === 'finished' && !this.pilot) return;
     this.tab.set(t);
     this.msg.set('');
     this.err.set('');
@@ -204,8 +221,8 @@ export class StockComponent implements OnInit {
   }
 
   /** История движений конкретной позиции (из остатков или из предупреждения). */
-  showMovements(name: string): void {
-    void this.router.navigate(['/stock'], { queryParams: { tab: 'journal', product: name } });
+  showMovements(name: string, lotId: number | null): void {
+    void this.router.navigate(['/stock'], { queryParams: lotId ? {tab:'journal',lotId} : { tab: 'journal', product: name } });
   }
 
   clearProductFilter(): void {
@@ -218,7 +235,8 @@ export class StockComponent implements OnInit {
     if (this.jFrom) params['from'] = this.jFrom;
     if (this.jTo) params['to'] = this.jTo;
     if (this.jType) params['type'] = this.jType;
-    if (this.jProduct) params['q'] = this.jProduct;
+    if (this.jLot) params['lotId'] = this.jLot;
+    else if (this.jProduct) params['q'] = this.jProduct;
     this.api.movements$(params).subscribe({
       next: (v) => this.journal.set(v),
       error: (e) => this.err.set(httpErr(e)),

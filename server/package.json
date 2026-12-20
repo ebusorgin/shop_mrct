@@ -9,9 +9,21 @@
     "start": "node dist/index.js",
     "db:seed": "tsx src/seed.ts",
     "catalogs:assign": "tsx scripts/assign-catalogs.ts",
-    "test": "node --import tsx --test test/product-lexicon.test.ts test/order-numbering.pg.test.ts test/store-catalog.pg.test.ts test/stock-movement.pg.test.ts test/import-files.test.ts test/init-migrations.test.ts test/economics-report.test.ts test/schema-refs.test.ts test/app-security.test.ts test/request-logging.test.ts test/supplier-memory.test.ts test/supplier-match.test.ts test/qoder-cli.test.ts test/settings-production.test.ts",
+    "test": "node --import tsx --test test/recipe-shelf-life.pg.test.ts test/losses.pg.test.ts test/receipts.pg.test.ts test/order-revision.pg.test.ts test/dispatch-revision.pg.test.ts test/production-revision.pg.test.ts test/report-revision.pg.test.ts test/production.pg.test.ts test/finished-stock.pg.test.ts test/finished-movements.pg.test.ts test/finished-expiry.pg.test.ts test/accounting.gaps.ts test/accounting.pg.test.ts test/pilot.pg.test.ts test/product-lexicon.test.ts test/order-numbering.pg.test.ts test/store-catalog.pg.test.ts test/stock-movement.pg.test.ts test/import-files.test.ts test/init-migrations.test.ts test/economics-report.test.ts test/schema-refs.test.ts test/app-security.test.ts test/request-logging.test.ts test/supplier-memory.test.ts test/supplier-match.test.ts test/qoder-cli.test.ts test/settings-production.test.ts",
+    "test:accounting": "node --import tsx --test test/receipts.pg.test.ts test/losses.pg.test.ts test/order-revision.pg.test.ts test/dispatch-revision.pg.test.ts test/production-revision.pg.test.ts test/report-revision.pg.test.ts test/production.pg.test.ts test/finished-stock.pg.test.ts test/finished-movements.pg.test.ts test/finished-expiry.pg.test.ts test/accounting.gaps.ts test/accounting.pg.test.ts test/pilot.pg.test.ts",
+    "test:expiry": "node --import tsx --test test/finished-expiry.pg.test.ts",
+    "test:accounting:gaps": "node --import tsx --test test/accounting.gaps.ts",
+    "test:receipts": "node --import tsx --test test/receipts.pg.test.ts",
+    "test:store103": "node --import tsx test/browser/store103.local.ts && node --import tsx test/browser/store103.local.ts --short",
+    "test:revision": "node --import tsx --test test/order-revision.pg.test.ts test/dispatch-revision.pg.test.ts test/production-revision.pg.test.ts test/report-revision.pg.test.ts",
+    "test:production": "node --import tsx --test test/order-revision.pg.test.ts test/dispatch-revision.pg.test.ts test/production-revision.pg.test.ts test/report-revision.pg.test.ts test/production.pg.test.ts",
+    "test:finished": "node --import tsx --test test/finished-stock.pg.test.ts",
+    "test:movements": "node --import tsx --test test/finished-movements.pg.test.ts",
+    "test:accounting:browser": "node --import tsx --test test/browser/accounting.ts",
     "test:numbering": "node --import tsx --test test/order-numbering.pg.test.ts",
-    "test:lexicon": "node --import tsx --test test/product-lexicon.test.ts"
+    "test:lexicon": "node --import tsx --test test/product-lexicon.test.ts",
+    "test:losses": "node --import tsx --test test/losses.pg.test.ts",
+    "test:recipe-shelf": "node --import tsx --test test/recipe-shelf-life.pg.test.ts"
   },
   "dependencies": {
     "@types/archiver": "^8.0.0",

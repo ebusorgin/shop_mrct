@@ -7,7 +7,9 @@
  * Считается по сохранённым заказам магазинов; себестоимость и прибыль
  * доступны только офису (роутер монтируется под requireOffice).
  */
+import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
+import { config } from '../config';
 import { pool } from '../db';
 import { ApiError, wrap } from '../http';
 import { auditTx } from '../services/audit';
@@ -91,6 +93,7 @@ reportsRouter.get(
     const { from, to } = parsePeriod(req);
     res.json(
       await statisticsReport({
+        issuedOnly: config.pilot && req.query.issuedOnly==='1',
         from,
         to,
         storeId: parseId(req.query.storeId, 'storeId'),
@@ -218,6 +221,7 @@ function parseMoney(raw: unknown, field: string): number | null {
  */
 reportsRouter.patch(
   '/skus',
+  accountingAccess('price'),
   wrap(async (req, res) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
     if (!Array.isArray(raw.items) || !raw.items.length) {
@@ -252,8 +256,9 @@ reportsRouter.patch(
     const client = await pool.connect();
     try {
       await client.query('begin');
-      const { rows: found } = await client.query<{ id: number }>(
-        `select s.id
+      if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
+      const { rows: found } = await client.query<{ id: number; price: number; cost: number }>(
+        `select s.id, s.price::float8 price, s.cost_price::float8 cost
            from product_skus s
           where s.id = any($1::int[])
             for update`,
@@ -287,6 +292,7 @@ reportsRouter.patch(
         details: {
           items: items.map((item) => ({
             packagingId: item.packagingId,
+            before: found.find(row => row.id === item.packagingId),
             price: item.price,
             costPrice: item.costPrice,
           })),

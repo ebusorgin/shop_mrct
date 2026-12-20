@@ -116,6 +116,9 @@ export async function initDb(): Promise<void> {
     try {
       await client.query('BEGIN');
       await client.query(sql);
+      if (!config.pilot) {
+        await client.query(fs.readFileSync(path.join(path.dirname(config.sqlFile), 'legacy-data.sql'), 'utf8'));
+      }
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK').catch(() => undefined);

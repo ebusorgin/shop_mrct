@@ -15,6 +15,7 @@ export interface PackageMoveInput {
   docId?: number;
   comment?: string;
   actor?: Actor;
+  at?: string | Date;
 }
 
 /**
@@ -46,8 +47,8 @@ export async function applyPackageMovement(client: PoolClient, m: PackageMoveInp
   );
   await client.query(
     `insert into package_movements
-       (package_id, type, qty, unit_cost, doc_type, doc_id, comment, user_id, user_login)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       (package_id, type, qty, unit_cost, doc_type, doc_id, comment, user_id, user_login, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz,now()))`,
     [
       m.packageId,
       m.type,
@@ -58,6 +59,7 @@ export async function applyPackageMovement(client: PoolClient, m: PackageMoveInp
       m.comment ?? null,
       m.actor?.id ?? null,
       m.actor?.login ?? null,
+      m.at ?? null,
     ]
   );
 }

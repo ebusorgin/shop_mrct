@@ -416,6 +416,7 @@ export async function chartsExportXlsx(options: ChartsOptions): Promise<ChartsEx
   });
 
   // ---------- Склад ----------
+  const stockQty = (q:Record<string,number>) => Object.entries(q).map(([u,n])=>n+' '+u).join(', ') || '—';
   const stockWs = addTable(wb, {
     sheet: 'Склад',
     title: `Остатки склада · на ${dmy(report.stock.asOf)}`,
@@ -429,8 +430,8 @@ export async function chartsExportXlsx(options: ChartsOptions): Promise<ChartsEx
       { header: 'Позиций', width: 11 },
       { header: 'Ниже минимума', width: 14 },
     ],
-    rows: report.stock.byCategory.map((c) => [c.name, c.value, c.qty, c.items, c.belowMin || null]),
-    totals: ['Итого', report.stock.total, report.stock.totalQty, report.stock.byCategory.reduce((a, c) => a + c.items, 0), report.stock.belowMin.length],
+    rows: report.stock.byCategory.map((c) => [c.name, c.value, stockQty(c.quantities), c.items, c.belowMin || null]),
+    totals: ['Итого', report.stock.total, stockQty(report.stock.quantities), report.stock.byCategory.reduce((a, c) => a + c.items, 0), report.stock.belowMin.length],
     formats: { 2: MONEY_FMT, 3: QTY_FMT, 4: INT_FMT, 5: INT_FMT },
   });
   if (report.stock.belowMin.length) {
@@ -446,14 +447,12 @@ export async function chartsExportXlsx(options: ChartsOptions): Promise<ChartsEx
 
   const agingWs = addTable(wb, {
     sheet: 'Возраст запасов',
-    title: `Возраст остатков (FIFO по приходам) · на ${dmy(report.stock.asOf)}`,
-    note: `Остаток разложен по датам прихода накладных: от каждой партии осталось столько, сколько не съели более ранние расходы. Разложено ${report.stock.aging.allocated} из ${report.stock.total} — остаток без приходной истории в корзины не попадает.`,
+    title: `Возраст остатков по партиям · на ${dmy(report.stock.asOf)}`,
+    note: 'Стоимость по датам поступления. Отдельно показаны остатки без подтверждённых партий и поступления с будущей датой.',
     columns: [
       { header: 'Категория сырья', width: 30 },
-      { header: '0–7 дней', width: 14 },
-      { header: '8–30 дней', width: 14 },
-      { header: '31–60 дней', width: 14 },
-      { header: 'больше 60 дней', width: 16 },
+      ...report.stock.aging.buckets.map(b => ({ header: b.label === '60+' ? 'больше 60 дней'
+        : b.label.includes('–') ? b.label+' дней' : b.label, width: 19 })),
       { header: `Всего, ${money}`, width: 15 },
     ],
     rows: report.stock.aging.byCategory.map((c) => {
@@ -465,7 +464,7 @@ export async function chartsExportXlsx(options: ChartsOptions): Promise<ChartsEx
       ...report.stock.aging.buckets.map((b) => b.value || null),
       report.stock.aging.allocated,
     ],
-    formats: moneyCols(2, 6),
+    formats: moneyCols(2, report.stock.aging.buckets.length + 2),
   });
   const bucketRow = agingWs.addRow(['Позиций в корзине']);
   bucketRow.getCell(1).font = { bold: true };

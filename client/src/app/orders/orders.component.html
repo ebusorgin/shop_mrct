@@ -6,8 +6,15 @@
     @if (totalPackages()) { <span class="badge green">Упаковок: {{ totalPackages() }}</span> }
   }
   <div class="spacer"></div>
+  @if (pilot && !storeMode) {
+    <a class="btn primary" routerLink="/production" [queryParams]="{date:selectedDate()}">Выпуск и отгрузка</a>
+  }
   <button type="button" class="btn" (click)="load()" [disabled]="loading()">Обновить</button>
 </div>
+
+@if (pilot && !storeMode && auth.isAdmin()) {
+  <app-order-comparison [date]="selectedDate()" (changed)="load()" />
+}
 
 @if (loading()) {
   <section class="panel"><p class="muted state" role="status">Загружаем заказы…</p></section>
@@ -106,7 +113,7 @@
                 </a>
               </div>
             }
-            @if (!storeMode) {
+            @if (canWriteoff()) {
               <div class="dh-actions">
                 @if (woRecords().length) {
                   <span class="badge green" [title]="woTitle()">📦 списано · {{ woWhen() }}</span>
@@ -148,13 +155,18 @@
                     <div class="spacer"></div>
                   }
                   <div class="oc-meta">
+                    @if (pilot) {
+                      <span class="badge" [class.blue]="o.issued" [class.amber]="!o.issued">
+                        {{ o.issued ? 'по документу' : o.confirmed ? 'подтверждён · ожидается отгрузка' : 'черновик' }}
+                      </span>
+                    }
                     {{ o.positions }} {{ plural(o.positions, 'позиция', 'позиции', 'позиций') }} ·
                     {{ o.packages }} уп.
                     @if (o.weightG > 0) { · {{ fmtQty(o.weightG, 'г') }} }
                     @if (o.total) { · <b>{{ fmtMoney(o.total) }}</b> }
                     <span class="oc-time">сохранён {{ fmtDateTime(o.updatedAt) }}</span>
                   </div>
-                  @if (canDownloadReport() && !storeMode) {
+                  @if (canDownloadReport() && !storeMode && (!o.confirmed || o.issued)) {
                     <a class="btn sm" [routerLink]="['/orders/report']" [queryParams]="{ date: g.date, storeId: o.storeId }"
                        title="Предпросмотр отчёта-отгрузки для этого магазина">
                       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -239,7 +251,7 @@
   </section>
 }
 
-@if (woOpen() && group(); as g) {
+@if (woOpen() && canWriteoff() && group(); as g) {
   <app-delivery-writeoff
     [date]="g.date"
     [storeId]="null"

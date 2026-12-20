@@ -8,8 +8,13 @@ import { LogService } from '../core/log.service';
 import { Product, Unit, Waybill, WaybillShort, ImportParseResult, ImportItem, ImportDiscount, ImportJobSummary, ImportJobStatus, SupplierCard } from '../core/models';
 import { cents, fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, today, trim } from '../core/format';
 import { currencySymbol } from '../core/currency';
+import { AuthService } from '../core/auth.service';
+import { isPilot } from '../core/environment';
 
-interface DraftItem {
+import type { LotEntry } from '../core/models';
+import { ReceiptPartsComponent } from '../shared/receipt-parts.component';
+
+interface DraftItem extends LotEntry {
   productId: number | null;
   qty: number | null;
   unitId: number | null;
@@ -25,7 +30,7 @@ interface CategoryOption {
 }
 
 /** Решение по одной распознанной строке: привязать к позиции или создать новую. */
-interface ImpDraft {
+interface ImpDraft extends LotEntry {
   rawName: string;
   qty: number | null;         // уже в базовых единицах (г/мл/шт), после граммовки — пересчитано
   unitId: number | null;      // складская единица товара для существующей позиции
@@ -96,7 +101,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
 @Component({
   selector: 'app-waybills',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, ReceiptPartsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `.vat-note{color:#b45309;font-weight:600}
@@ -513,14 +518,16 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
     @if (msg()) { <div class="ok-msg">{{ msg() }}</div> }
 
     @if (!panel()) {
-      <p class="hub-sub">Приход товара на склад: снимок накладной, ручной ввод и история приёмок.</p>
+      <p class="hub-sub">{{ pilot ? 'Учебный склад. Вводите накладные вручную. Распознавание фото отключено.' : 'Приход товара на склад: снимок накладной, ручной ввод и история приёмок.' }}</p>
       <div class="hub">
+        @if (!pilot) {
         <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'jobs' }">
           <span class="hub-ico">🗂</span>
           <span class="hub-body"><b>Накладные в работе</b><small>Разбор фото и черновики, которые ещё не проведены на склад</small></span>
           @if (jobsActive()) { <span class="hub-n">{{ jobsActive() }}</span> }
           <span class="hub-arrow">→</span>
         </a>
+        }
         <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'journal' }">
           <span class="hub-ico">📒</span>
           <span class="hub-body"><b>Журнал накладных</b><small>Проведённые приходы: поставщик, суммы, документы</small></span>
@@ -532,11 +539,13 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
           <span class="hub-body"><b>Новая накладная</b><small>Ручной приход на склад по базовым единицам</small></span>
           <span class="hub-arrow">→</span>
         </a>
+        @if (!pilot) {
         <a class="hub-card" routerLink="/waybills" [queryParams]="{ panel: 'smart' }">
           <span class="hub-ico">🧾</span>
           <span class="hub-body"><b>Умный приход</b><small>Фото накладной — ИИ прочитает позиции и сверит итоги</small></span>
           <span class="hub-arrow">→</span>
         </a>
+        }
       </div>
     } @else {
       <a class="hub-back" routerLink="/waybills">← Все разделы</a>
@@ -672,7 +681,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
                 <button class="btn sm" title="Открыть отдельным окном" (click)="openFile(d.id, $event, $index)">📎 лист {{ $index + 2 }}</button>
               }
             }
-            @if (d.status !== 'reversed') {
+            @if (d.status !== 'reversed' && (!pilot || auth.isAdmin())) {
               <button class="btn sm danger" [disabled]="reversing()" (click)="reverseWaybill(d.id)">
                 {{ reversing() ? 'Отменяем…' : '✕ Отменить приход' }}
               </button>
@@ -682,7 +691,17 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             <tr class="th-row"><th>Продукт</th><th class="num">Кол-во</th><th class="num">Цена</th><th class="num">Сумма</th><th class="num">PDV</th><th class="num">с PDV</th></tr>
             @for (i of d.items ?? []; track i.id) {
               <tr>
-                <td>{{ i.productName }}</td>
+                <td>{{ i.productName }}
+                  @if (pilot && i.needsReview) { <small class="badge amber">Нужна сверка единиц</small> }
+                  @for (lot of i.lots; track lot.id) {
+                    <div><small>Партия №{{ lot.id }} {{ lot.supplierBatch }}
+                      · {{ lot.expiresOn ? 'годен до ' + lot.expiresOn : lot.expirySource === 'indefinite' ? 'бессрочно' : 'срок неизвестен' }}
+                      {{ lot.held ? ' · карантин' : '' }}</small></div>
+                    <div><small>{{ lot.receivedOn }} · принято {{ lot.qty }} {{ unitCodeOf(i.stockUnitId ?? null) }}
+                      по {{ fmtCost(lot.unitCost, unitCodeOf(i.stockUnitId ?? null)) }}
+                      · {{ lot.status === 'reversed' ? 'сторно' : 'остаток ' + lot.qtyLeft }}</small></div>
+                  }
+                </td>
                 <td class="num nw" data-l="кол-во">{{ fmtQty(i.qty, i.unitCode ?? '') }}</td>
                 <td class="num" data-l="цена">{{ fmtCost(i.price, i.unitCode ?? '') }}</td>
                 <td class="num" data-l="сумма">{{ fmtMoney(i.qty * i.price) }}</td>
@@ -731,6 +750,10 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             <input class="m-price" type="number" [(ngModel)]="it.price" [placeholder]="'Цена, ' + cur()" aria-label="Цена" />
             <button class="btn sm danger m-del" (click)="removeItem($index)">✕</button>
           </div>
+          @if (pilot) {
+            <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" />
+            <hr class="hr" />
+          }
         }
         <button class="btn sm" (click)="addItem()">+ позиция</button>
         <hr class="hr" />
@@ -1057,6 +1080,9 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
               </div>
 
               <div class="rc-match">
+                @if (pilot) {
+                  <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" (changed)="onDraftChange()" />
+                }
                 <div class="rc-match-top">
                   <span class="rc-label">Позиция склада</span>
                   <div class="rc-seg">
@@ -1261,6 +1287,8 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
   `,
 })
 export class WaybillsComponent implements OnInit {
+  readonly pilot = isPilot;
+  readonly auth = inject(AuthService);
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
@@ -1328,25 +1356,26 @@ export class WaybillsComponent implements OnInit {
     return d.totalVat ?? cents((d.items ?? []).reduce((s, i) => s + cents((i.qty * i.price * (i.vatRate ?? 0)) / 100), 0));
   }
 
-  total = computed(() =>
-    this.items().reduce((s, i) => s + (i.qty ?? 0) * (i.price ?? 0), 0)
-  );
+  // ngModel меняет поля строк без замены массива. computed кэшировал старую сумму и блокировал кнопку.
+  total(): number {
+    return this.items().reduce((s, i) => s + (i.qty ?? 0) * (i.price ?? 0), 0);
+  }
 
-  canSave = computed(() =>
-    !!this.number.trim() &&
-    this.items().some((i) => i.productId && (i.qty ?? 0) > 0 && i.unitId)
-  );
+  canSave(): boolean {
+    return !!this.number.trim() && this.items().length > 0 &&
+      this.items().every(i => i.productId && (i.qty ?? 0) > 0 && i.unitId);
+  }
 
   ngOnInit(): void {
     this.reload();
-    this.loadJobs();
+    if (!this.pilot) this.loadJobs();
     this.loadSuppliers();
     this.destroyRef.onDestroy(() => {
       clearTimeout(this.autoTimer);
       if (this.jobsTimer) clearTimeout(this.jobsTimer);
     });
     // живой канал логов держим открытым заранее — первые события разбора не потеряются
-    this.logs.connect();
+    if (!this.pilot) this.logs.connect();
     this.api.products$().subscribe((p) => this.products.set(p));
     this.api.units$().subscribe((u) => this.units.set(u));
     this.api.categoriesDictionary$().subscribe((c) => this.categories.set(c));
@@ -1356,7 +1385,7 @@ export class WaybillsComponent implements OnInit {
       .subscribe((p) => {
         const v = typeof p['panel'] === 'string' ? p['panel'] : '';
         const next: WaybillsPanel | null =
-          v === 'jobs' || v === 'journal' || v === 'new' || v === 'smart' ? v : null;
+          v === 'journal' || v === 'new' || (!this.pilot && (v === 'jobs' || v === 'smart')) ? v : null;
         if (next !== this.panel()) {
           this.panel.set(next);
           queueMicrotask(() => window.scrollTo({ top: 0 }));
@@ -1421,7 +1450,7 @@ export class WaybillsComponent implements OnInit {
       items: this.items()
         .filter((i): i is DraftItem & { productId: number; qty: number; unitId: number } =>
           !!i.productId && !!i.unitId && (i.qty ?? 0) > 0)
-        .map((i) => ({ productId: i.productId, qty: i.qty, unitId: i.unitId, price: i.price ?? 0 })),
+        .map(i => ({ ...i, price: i.price ?? 0 })),
     };
     this.api.createWaybill(body).subscribe({
       next: (r) => {
@@ -2811,6 +2840,8 @@ export class WaybillsComponent implements OnInit {
         const countAs = i.countAs ?? (i.qtyForecast ? 'contents' : null);
         return {
           rawName: i.rawName,
+          ...(this.pilot ? { parts:i.parts, supplierBatch:i.supplierBatch, receivedOn:i.receivedOn,
+            expiresOn:i.expiresOn, noExpiry:i.noExpiry, held:i.held } : {}),
           supplierCode: i.supplierCode ?? null,
           qty: i.qty,
           unitId: i.unitId,
@@ -2877,8 +2908,10 @@ export class WaybillsComponent implements OnInit {
     }
     this.err.set('');
     this.msg.set('');
+    const reason = this.pilot ? prompt('Укажите причину отмены прихода')?.trim() : undefined;
+    if (this.pilot && !reason) return;
     this.reversing.set(true);
-    this.api.reverseWaybill$(id).subscribe({
+    this.api.reverseWaybill$(id, reason).subscribe({
       next: (r) => {
         this.reversing.set(false);
         this.msg.set(`Накладная отменена ✓ — пересчитано позиций: ${r.productsRecalculated}`);

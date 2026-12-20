@@ -1,137 +1,119 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import PDFDocument from 'pdfkit';
+import { config } from './config';
 import { pool, tx } from './db';
 import { initDb } from './init-db';
-import { applyMovement } from './services/stock';
+import { hashPassword } from './services/auth';
+import { ingestWaybill } from './routes/waybills';
 
-/**
- * Демо-данные: номенклатура из ТЗ (борщ), полуфабрикаты с выходом после обработки,
- * складской остаток через учебную накладную и техкарта «Борщ».
- * Идемпотентно: повторно запускать безопасно.
- */
-async function seed(): Promise<void> {
-  await initDb();
+const accounts = [
+  ['admin', 'Администратор стенда', null],
+  ['office', 'Учебный склад', null],
+  ['north', 'Продавец Север', 901],
+  ['south', 'Продавец Юг', 902],
+] as const;
 
-  const unit = async (code: string): Promise<number> => {
-    const { rows } = await pool.query('select id from units where code = $1', [code]);
-    return rows[0].id;
-  };
-  const [uG, uMl, uPcs] = await Promise.all([unit('г'), unit('мл'), unit('шт')]);
-
-  /** Демо-категория: справочник хранит имя, products — только category_id. */
-  const category = async (name: string): Promise<number> => {
-    const key = name.trim().toLowerCase();
-    const { rows } = await pool.query(
-      `insert into product_categories (name) values ($1)
-       on conflict (name) do update set name = excluded.name
-       returning id`,
-      [key]
-    );
-    return Number(rows[0].id);
-  };
-
-  // ---- номенклатура (хранение строго в базовых единицах: г / мл / шт) ----
-  const products: [string, string, number, number][] = [
-    // name, category, unit, min_stock (в базовых ед.)
-    ['Картофель', 'овощи', uG, 5000],
-    ['Морковь', 'овощи', uG, 3000],
-    ['Свёкла', 'овощи', uG, 3000],
-    ['Капуста белокочанная', 'овощи', uG, 5000],
-    ['Лук репчатый', 'овощи', uG, 2000],
-    ['Помидоры', 'овощи', uG, 3000],
-    ['Перец болгарский', 'овощи', uG, 1000],
-    ['Чеснок', 'овощи', uG, 300],
-    ['Укроп свежий', 'зелень', uG, 300],
-    ['Говядина на кости', 'мясо', uG, 5000],
-    ['Вода', 'прочее', uMl, 100000],
-    ['Масло растительное', 'бакалея', uMl, 2000],
-    ['Томатная паста', 'бакалея', uG, 1000],
-    ['Соль', 'бакалея', uG, 2000],
-    ['Сахар', 'бакалея', uG, 2000],
-    ['Уксус 9%', 'бакалея', uMl, 500],
-    ['Лавровый лист', 'специи', uPcs, 50],
-    ['Перец чёрный горошком', 'специи', uG, 200],
-    ['Сметана', 'молочное', uG, 2000],
-    ['Капуста квашеная', 'готовое', uG, 1000],
-  ];
-  for (const [name, categoryName, unitId, minStock] of products) {
-    const categoryId = await category(categoryName);
-    const { rows } = await pool.query(
-      `insert into products (name, category_id, unit_id, min_stock) values ($1,$2,$3,$4)
-       on conflict (name) do nothing returning id`,
-      [name, categoryId, unitId, minStock]
-    );
-    if (rows.length) {
-      await pool.query('insert into stock (product_id) values ($1)', [rows[0].id]);
-    }
-  }
-
-  const pid = async (name: string): Promise<number> => {
-    const { rows } = await pool.query('select id from products where name = $1', [name]);
-    return rows[0].id;
-  };
-
-  // ---- приходная накладная (если склад пуст) ----
-  const { rows: hasMoves } = await pool.query('select 1 from movements limit 1');
-  if (!hasMoves.length) {
-    const receipt: [string, number, number][] = [
-      // product, qty (кг/л на бумаге), цена за бумажную единицу — в БД пишем базовые г/мл
-      ['Картофель', 50, 45], ['Морковь', 20, 60], ['Свёкла', 15, 55],
-      ['Капуста белокочанная', 25, 50], ['Лук репчатый', 15, 50], ['Помидоры', 12, 180],
-      ['Перец болгарский', 6, 220], ['Чеснок', 1, 350], ['Укроп свежий', 1, 150],
-      ['Говядина на кости', 12, 650], ['Масло растительное', 5000, 0.13],
-      ['Томатная паста', 3, 240], ['Соль', 5, 30], ['Сахар', 4, 65],
-      ['Уксус 9%', 1000, 0.4], ['Сметана', 6, 320],
-    ];
-    await tx(async (client) => {
-      const { rows: wb } = await client.query(
-        `insert into waybills (number, supplier, doc_date)
-         values ('Демо-001', 'ООО «ОвощБаза»', current_date) returning id`
-      );
-      const waybillId = wb[0].id as number;
-      for (const [name, qty, price] of receipt) {
-        const id = await pidVia(client, name);
-        const isVolume = ['Масло растительное', 'Уксус 9%'].includes(name);
-        const unitId = isVolume ? uMl : uG;
-        const factor = isVolume ? 1 : 1000; // бумага была в кг -> храним г
-        await client.query(
-          'insert into waybill_items (waybill_id, product_id, qty, unit_id, price) values ($1,$2,$3,$4,$5)',
-          [waybillId, id, qty * factor, unitId, price / factor]
-        );
-        await applyMovement(client, {
-          productId: id,
-          type: 'receipt',
-          delta: qty * factor,
-          unitCost: price / factor,
-          docType: 'waybill',
-          docId: waybillId,
-          comment: 'Демонстрационный приход',
-        });
-      }
-      // вода «приходует» условно, чтобы была на складе (500 л = 500000 мл)
-      const waterId = await pidVia(client, 'Вода');
-      await applyMovement(client, {
-        productId: waterId, type: 'adjustment', delta: 500000, docType: 'manual', comment: 'Демо: вода, мл',
-      });
-      const bayLeafId = await pidVia(client, 'Лавровый лист');
-      await applyMovement(client, {
-        productId: bayLeafId, type: 'adjustment', delta: 200, docType: 'manual', comment: 'Демо: лавровый лист, шт',
-      });
-      const pepperId = await pidVia(client, 'Перец чёрный горошком');
-      await applyMovement(client, {
-        productId: pepperId, type: 'adjustment', delta: 500, docType: 'manual', comment: 'Демо: перец горошком, г',
-      });
-    });
-  }
-
-  async function pidVia(client: import('pg').PoolClient, name: string): Promise<number> {
-    const { rows } = await client.query('select id from products where name = $1', [name]);
-    return rows[0].id;
-  }
-
-  console.log('[seed] демо-данные загружены: склад');
-  await pool.end();
+function sampleInvoice(): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A5' });
+    const chunks: Buffer[] = [];
+    doc.on('data', b => chunks.push(b));
+    doc.on('error', reject);
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.fontSize(18).text('TEST / PILOT-001').moveDown().fontSize(12)
+      .text('Training receipt. No commercial value.').moveDown()
+      .text('Cabbage   10,000 g x 0.08 RSD = 800 RSD')
+      .text('Carrots       5,000 g x 0.06 RSD = 300 RSD').moveDown()
+      .text('Total net: 1,100 RSD');
+    doc.end();
+  });
 }
 
-seed().catch((e) => {
-  console.error('[seed] ошибка:', e);
-  process.exit(1);
-});
+export async function seedPilot(): Promise<boolean> {
+  if (!config.pilot) throw new Error('Учебные данные разрешены только в MIX_ENV=pilot');
+  await initDb();
+  return tx(async c => {
+    const marker = await c.query(
+      "insert into app_migrations(name) values ('pilot-example-v1') on conflict do nothing returning name"
+    );
+    if (!marker.rowCount) return false;
+    await c.query(`insert into stores(id, code, name, position) values
+      (901, 'TEST-901', 'Учебный Север', 1), (902, 'TEST-902', 'Учебный Юг', 2)`);
+    for (const [role, name, store] of accounts) {
+      const password = process.env[`PILOT_${role.toUpperCase()}_PASSWORD`];
+      if (!password || password.length < 16) throw new Error(`Не задан пароль для pilot-${role}`);
+      await c.query(
+        'insert into users(login, full_name, password_hash, is_admin, store_id) values ($1,$2,$3,$4,$5)',
+        [`pilot-${role}`, name, hashPassword(password), role === 'admin', store]
+      );
+    }
+    const { rows: [unit] } = await c.query("select id from units where code='г'");
+    const { rows: [category] } = await c.query("insert into material_categories(name) values ('овощи') returning id");
+    const { rows: [dates] } = await c.query(
+      'select current_date::text as today, (current_date + 3)::text as soon, (current_date + 7)::text as later'
+    );
+    const material = async (name: string, days: number) => {
+      const { rows } = await c.query(
+        `insert into materials(name, category_id, unit_id, g_per_pcs, shelf_life_days)
+         values ($1,$2,$3,500,$4) returning id`, [name, category.id, unit.id, days]
+      );
+      return rows[0].id;
+    };
+    const cabbage = await material('Капуста', 7);
+    const carrots = await material('Морковь', 3);
+    const fileName = 'PILOT-001.pdf';
+    const fileData = await sampleInvoice();
+    await c.query("insert into suppliers(code,name) values ('pilot', 'Учебная ферма')");
+    await ingestWaybill(c, {
+      number: 'PILOT-001', supplier: 'Учебная ферма', docDate: dates.today,
+      fileName, storedFile: fileName, fileMime: 'application/pdf', fileData, docTotalNet: 1100,
+    }, [
+      { productId: cabbage, qty: 10000, unitId: unit.id, price: 0.08, supplierBatch: 'C-01', expiresOn: dates.later },
+      { productId: carrots, qty: 5000, unitId: unit.id, price: 0.06, supplierBatch: 'M-01', expiresOn: dates.soon },
+    ]);
+    const recipe = async (name: string, catalog: string) => {
+      const { rows } = await c.query(
+        `insert into products(name, unit_id, portion_qty, catalog_id, labor_hours)
+         values ($1,$2,1000,(select id from product_catalogs where name=$3),0.06) returning id`,
+        [name, unit.id, catalog]
+      );
+      return rows[0].id;
+    };
+    const prep = await recipe('Шинкованная капуста', 'заготовки');
+    const salad = await recipe('Салат с морковью', 'салаты');
+    await c.query(`insert into product_nodes(product_id, material_id, sub_product_id, qty)
+      values ($1,$2,null,1000), ($3,null,$1,800), ($3,$4,null,200)`, [prep, cabbage, salad, carrots]);
+    await c.query('insert into delivery_schedule(delivery_date) values (current_date + 4)');
+    for (const size of [450, 1000]) {
+      const { rows: [sku] } = await c.query(
+        `insert into product_skus(product_id, qty_base, price, price_basis, issue_type)
+         values ($1,$2,$3,$4,'package') returning id`,
+        [salad, size, size === 450 ? 150 : 300, size === 450 ? 'portion' : 'unit']
+      );
+      const packs = await c.query(
+        `update packages set qty = 20, avg_cost = 5 where name in ($1,$2) returning id`,
+        [`банка ${size}г`, `крышка к банке ${size}г`]
+      );
+      if (packs.rowCount !== 2) throw new Error('Нет комплекта тары');
+      for (const pack of packs.rows) {
+        await c.query("insert into package_movements(package_id,type,qty,unit_cost) values ($1,'receipt',20,5)", [pack.id]);
+        await c.query('insert into product_sku_packages(sku_id,package_id) values ($1,$2)', [sku.id, pack.id]);
+      }
+      const { rows: [order] } = await c.query(
+        'insert into store_orders(store_id, delivery_date) values ($1,current_date + 4) returning id',
+        [size === 450 ? 901 : 902]
+      );
+      await c.query('insert into store_order_items(order_id, packaging_id, qty) values ($1,$2,2)', [order.id, sku.id]);
+    }
+    await mkdir(config.uploadsDir, { recursive: true });
+    await writeFile(join(config.uploadsDir, fileName), fileData, { mode: 0o600 });
+    return true;
+  });
+}
+
+if (require.main === module) {
+  seedPilot().then(added => console.log(added ? 'Учебные данные созданы' : 'Учебные данные уже созданы'))
+    .catch(e => { console.error(e); process.exitCode = 1; })
+    .finally(() => pool.end());
+}

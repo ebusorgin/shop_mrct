@@ -1,21 +1,58 @@
 import { pool } from '../db';
+import { config } from '../config';
 
 export interface NearExpiryRow {
+  lotId: number | null;
   productId: number;
   name: string;
   unitCode: string;
   qty: number;
   receiptDate: string;
-  expiryDate: string;
-  expiryDays: number;
-  status: 'expired' | 'soon';
+  expiryDate: string | null;
+  expiryDays: number | null;
+  status: 'expired' | 'soon' | 'unknown';
 }
 
-/**
- * Сроки годности по партиям прихода: остаток склада раскладывается по накладным FIFO.
- * Только чтение; используется панелью и вкладкой «Сроки годности» склада.
- */
+// Полные итоги считаются независимо от лимита подробного списка.
+export async function expiryTotals() {
+  if (!config.pilot) return null;
+  const { rows: [row] } = await pool.query(`
+    with cutoff as (select (now() at time zone 'Europe/Belgrade')::date as local_day),
+    lots as (select l.* from stock_lots l where status='active' and qty_left>0 and location_code='central'),
+    gaps as (select u.code, s.qty-coalesce(t.qty,0) as gap
+      from stock s join materials m on s.product_id=m.id and m.active join units u on u.id=m.unit_id
+      left join (select product_id,sum(qty_left) qty from stock_lots where status='active' group by product_id) t
+        on t.product_id=s.product_id)
+    select count(*) filter(where expires_on <= local_day)::int expired,
+      count(*) filter(where expires_on>local_day and expires_on<=local_day+3)::int soon,
+      count(*) filter(where expires_on is null and (expiry_source<>'indefinite' or p.shelf_life_days is not null))::int unknown,
+      count(*) filter(where held)::int held,
+      count(*) filter(where unit_cost<=0)::int as "unknownCost",
+      (select count(*)::int from gaps where gap<>0) uncovered,
+      (select coalesce(jsonb_object_agg(code,qty),'{}') from
+        (select code,sum(gap) qty from gaps where gap>0 group by code) totals) as "uncoveredByUnit"
+    from lots join materials p on p.id=lots.product_id cross join cutoff`);
+  return row;
+}
+
 export async function nearExpiryRows(limit = 200): Promise<NearExpiryRow[]> {
+  if (config.pilot) {
+    // На стенде известен фактический срок конкретной партии. Пропуски не дополняем нормативом.
+    const { rows } = await pool.query<NearExpiryRow>(
+      `select l.id::float8 as "lotId", p.id as "productId", p.name, u.code as "unitCode", l.qty_left::float8 as qty,
+              l.received_on::text as "receiptDate", l.expires_on::text as "expiryDate",
+              l.expires_on - local_day as "expiryDays", l.supplier_batch as "supplierBatch",
+              case when l.expires_on is null then 'unknown'
+                   when l.expires_on <= local_day then 'expired' else 'soon' end as status
+         from stock_lots l join materials p on p.id=l.product_id join units u on u.id=p.unit_id
+         cross join (select (now() at time zone 'Europe/Belgrade')::date local_day) d
+        where l.status='active' and l.qty_left>0 and l.location_code='central'
+          and ((l.expires_on is null and (l.expiry_source<>'indefinite' or p.shelf_life_days is not null))
+               or l.expires_on<=local_day+3)
+        order by l.expires_on nulls last, l.received_on, l.id limit $1`, [limit]
+    );
+    return rows;
+  }
   const { rows } = await pool.query<NearExpiryRow>(
     `with r as (
        select i.product_id, w.doc_date as d,
@@ -60,7 +97,7 @@ export async function nearExpiryRows(limit = 200): Promise<NearExpiryRow[]> {
          left join stock s on s.product_id = b.product_id
         where b.src = 0
      )
-     select p.id as "productId",
+     select null::bigint as "lotId", p.id as "productId",
             p.name,
             u.code as "unitCode",
             bt.remaining as qty,

@@ -9,10 +9,10 @@
  *   months   — месяцы доставки.
  *
  * Количество считается той же функцией reportQuantity, что и в Otpremnica:
- * кг/л/шт/порц. по базе цены фасовки. Цены и себестоимость — текущие из
- * product_skus, поэтому изменение цены пересчитывает и прошлые периоды
- * (как и у отчёта-отгрузки). Себестоимость конфиденциальна — раздел офисный.
+ * кг/л/шт/порц. по базе цены фасовки. На пилоте выданные документы берут
+ * цены из снимка, черновики из текущей карточки. Раздел доступен офису.
  */
+import { accountingLines } from './accounting-lines';
 import { pool } from '../db';
 import { LABOR_MONTHLY_HOURS, laborSettings } from './settings';
 import { reportQuantity, type Dimension, type PriceBasis, type ReportUnit } from './order-report';
@@ -322,34 +322,28 @@ export async function salesMeasures(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<SalesMeasure[]> {
   const { rows } = await pool.query<RawRow>(
     `select o.id as "orderId",
             to_char(o.delivery_date, 'YYYY-MM') as month,
             to_char(o.delivery_date, 'YYYY-MM-DD') as date,
             s.id as "storeId", s.code as "storeCode", s.name as "storeName",
-            c.id as "catalogId", c.name as "catalogName",
-            c.color as "catalogColor", c.icon as "catalogIcon",
-            pk.id as "packagingId",
-            tc.id as "productId",
-            tc.name as "productName", pk.name as "packagingName",
-            u.dimension as dimension,
-            pk.price_basis as "priceBasis",
-            pk.qty_base::float8 as "qtyBase",
-            pk.price::float8 as price,
-            pk.cost_price::float8 as cost,
-            tc.labor_hours::float8 as "laborHours",
-            i.qty as qty
+            i.catalog_id as "catalogId", i.catalog_name as "catalogName",
+            i.catalog_color as "catalogColor", c.icon as "catalogIcon",
+            i.packaging_id as "packagingId", i.product_id as "productId",
+            i.name as "productName", i.pack_name as "packagingName", i.dimension,
+            i.price_basis as "priceBasis", i.qty_base as "qtyBase",
+            i.price, i.cost_price as cost, tc.labor_hours::float8 as "laborHours", i.qty
        from store_orders o
        join stores s on s.id = o.store_id
-       join store_order_items i on i.order_id = o.id
-       join product_skus pk on pk.id = i.packaging_id
-       join products tc on tc.id = pk.product_id
-       join units u on u.id = tc.unit_id
-       left join product_catalogs c on c.id = tc.catalog_id
+       join ${accountingLines()}
+       left join products tc on tc.id=i.product_id
+       left join product_catalogs c on c.id=i.catalog_id
       where o.delivery_date between $1::date and $2::date
+        ${options.issuedOnly ? 'and i.issued' : ''}
         and ($3::int is null or o.store_id = $3)
-        and ($4::int is null or tc.catalog_id = $4)`,
+        and ($4::int is null or i.catalog_id = $4)`,
     [options.from, options.to, options.storeId, options.catalogId]
   );
 
@@ -401,10 +395,11 @@ export async function salesReport(options: {
   catalogId: number | null;
   /** true — посчитать ещё и итоги такого же предыдущего периода. */
   compare?: boolean;
+  issuedOnly?: boolean;
 }): Promise<SalesReport> {
   const { from, to, by, storeId, catalogId } = options;
 
-  const measures = await salesMeasures({ from, to, storeId, catalogId });
+  const measures = await salesMeasures(options);
 
   const groups = new Map<string, Acc>();
   const attention = new Map<number, SalesReportAttentionRow>();
@@ -548,7 +543,7 @@ export async function salesReport(options: {
   if (options.compare) {
     // Прошлый календарный месяц/год для целых периодов, иначе — такой же отрезок перед текущим.
     const prevRange = previousPeriod(from, to);
-    const prev = await salesReport({ ...prevRange, by: 'items', storeId, catalogId });
+    const prev = await salesReport({ ...prevRange, by: 'items', storeId, catalogId, issuedOnly: options.issuedOnly });
     previous = { ...prevRange, totals: prev.totals };
   }
 
@@ -621,6 +616,7 @@ async function productionFacts(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<ProductionFacts> {
   const { from, to, storeId, catalogId } = options;
   const { rows } = await pool.query<ProductionRow>(
@@ -644,8 +640,10 @@ async function productionFacts(options: {
          where not ps.archived and ($4::int is null or p.catalog_id = $4)
            and not exists (
              select 1
-               from store_order_items i join store_orders o on o.id = i.order_id
+               from store_orders o join ${accountingLines()}
               where i.packaging_id = ps.id
+                ${options.issuedOnly ? 'and i.issued' : ''}
+                and ($4::int is null or i.catalog_id = $4)
                 and o.delivery_date between $1::date and $2::date
                 and ($3::int is null or o.store_id = $3))) as "skusNoSales",
        (select count(*)::int
@@ -668,7 +666,8 @@ async function productionFacts(options: {
        (select count(distinct o.delivery_date)::int
           from store_orders o
          where o.delivery_date between $1::date and $2::date
-           and ($3::int is null or o.store_id = $3)) as "deliveryDays"`,
+           and ($3::int is null or o.store_id = $3)
+           ${options.issuedOnly ? 'and exists(select 1 from order_documents d where d.delivery_date=o.delivery_date and d.store_id=o.store_id)' : ''}) as "deliveryDays"`,
     [from, to, storeId, catalogId]
   );
   const row = rows[0];
@@ -695,6 +694,7 @@ export async function statisticsReport(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<StatisticsReport> {
   const [months, stores, catalogs, items, production] = await Promise.all([
     salesReport({ ...options, by: 'months', compare: true }),

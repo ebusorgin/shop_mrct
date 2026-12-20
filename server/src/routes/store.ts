@@ -10,9 +10,13 @@
  *   GET /api/store/orders/report/pdf — тот же отчёт файлом PDF (Otpremnica-<номер>.pdf)
  */
 import { Router } from 'express';
+import type { PoolClient } from 'pg';
+import { config } from '../config';
 import { pool, tx } from '../db';
 import { ApiError, wrap } from '../http';
-import { audit } from '../services/audit';
+import { checkEditVersion, editVersionSql, recordOrderVersion } from '../services/order-version';
+import { auditTx } from '../services/audit';
+import { assertOpenOrder } from '../services/accounting-guards';
 import { requireStore } from '../services/auth';
 import { orderArchive } from '../services/order-archive';
 import { orderReport } from '../services/order-report';
@@ -59,18 +63,26 @@ interface StoreOrderPayload {
   deliveryDate: string;
   comment: string;
   updatedAt: string;
-  items: { packagingId: number; qty: number }[];
+  orderVersion?: string;
+  confirmed?: boolean;
+  items: { packagingId: number; qty: number; unavailable?: boolean }[];
 }
 
-async function loadStoreOrder(storeId: number, deliveryDate: string): Promise<StoreOrderPayload | null> {
-  const { rows } = await pool.query<StoreOrderPayload>(
+async function loadStoreOrder(storeId: number, deliveryDate: string, db:PoolClient|typeof pool=pool): Promise<StoreOrderPayload | null> {
+  const { rows } = await db.query<StoreOrderPayload>(
     `select o.id, to_char(o.delivery_date, 'YYYY-MM-DD') as "deliveryDate", o.comment,
             o.updated_at as "updatedAt",
-            coalesce(json_agg(json_build_object('packagingId', i.packaging_id, 'qty', i.qty)
+            ${config.pilot ? `${editVersionSql} as "orderVersion",
+              exists(select 1 from pilot_order_versions v where v.order_id=o.id and v.confirmed) confirmed,` : ''}
+            coalesce(json_agg(json_build_object('packagingId', i.packaging_id, 'qty', i.qty
+                       ${config.pilot ? `, 'unavailable', not coalesce(s.is_active and not s.archived,false),
+                        'name',p.name,'qtyBase',s.qty_base,'unitCode',u.code` : ''})
                               order by i.packaging_id)
                      filter (where i.packaging_id is not null), '[]') as items
        from store_orders o
        left join store_order_items i on i.order_id = o.id
+       ${config.pilot ? `left join product_skus s on s.id=i.packaging_id
+        left join products p on p.id=s.product_id left join units u on u.id=p.unit_id` : ''}
       where o.store_id = $1 and o.delivery_date = $2
       group by o.id`,
     [storeId, deliveryDate]
@@ -80,7 +92,7 @@ async function loadStoreOrder(storeId: number, deliveryDate: string): Promise<St
 
 /** Позиции заказа из запроса: фасовка и целое количество упаковок 1…999. */
 function orderItemsInput(value: unknown): { packagingId: number; qty: number }[] {
-  if (!Array.isArray(value) || !value.length || value.length > 500) {
+  if (!Array.isArray(value) || (!config.pilot && !value.length) || value.length > 500) {
     throw new ApiError(400, 'Поле «items»: нужен непустой список позиций');
   }
   const seen = new Set<number>();
@@ -98,6 +110,25 @@ function orderItemsInput(value: unknown): { packagingId: number; qty: number }[]
     seen.add(packagingId);
     return { packagingId, qty };
   });
+}
+
+/** Недоступную строку можно сохранить как есть или явно снять. Отсутствие её
+ * в каталоге не означает, что магазин отменил поставку. */
+function preserveUnavailable(items: StoreOrderPayload['items'], previous: StoreOrderPayload | null, removed:unknown) {
+  const hidden = (previous?.items ?? []).filter(item=>item.unavailable);
+  const remove = removed ?? [];
+  if (!Array.isArray(remove) || remove.some(id=>!hidden.some(item=>item.packagingId===id))) {
+    throw new ApiError(409,'Список недоступных фасовок изменился. Обновите заказ');
+  }
+  for (const {packagingId,qty} of hidden) {
+    const supplied = items.find(item=>item.packagingId===packagingId);
+    if (supplied && (supplied.qty!==qty || remove.includes(packagingId)))
+      throw new ApiError(409,'Недоступную фасовку можно только сохранить или снять');
+    if (!supplied && !remove.includes(packagingId)) items.push({packagingId,qty});
+  }
+  if ((!items.length && !remove.length) || items.length>500)
+    throw new ApiError(400,'Проверьте количество позиций заказа');
+  return items.filter(i=>!hidden.some(h=>h.packagingId===i.packagingId)).map(i=>i.packagingId);
 }
 
 /** Заказ на выбранную дату доставки; без ?date= — на ближайшую с открытым приёмом. */
@@ -197,13 +228,19 @@ storeRouter.put(
     if (!target.open) throw new ApiError(409, 'Срок приёма заказа на эту дату закрыт');
 
     const ids = items.map((item) => item.packagingId);
-    await ensureOrderableSkus(ids);
+    if (!config.pilot) await ensureOrderableSkus(ids);
 
-    const { rows: existing } = await pool.query(
-      'select 1 from store_orders where store_id = $1 and delivery_date = $2',
-      [storeId, deliveryDate]
-    );
-    const orderId = await tx(async (client) => {
+    const saved = await tx(async (client) => {
+      await assertOpenOrder(client, deliveryDate, storeId);
+      if (config.pilot) {
+        // Зафиксировать доступность уже заказанных фасовок до принятия решения об удалении.
+        await client.query(`select k.id from product_skus k join store_order_items i on k.id=i.packaging_id
+          join store_orders o on i.order_id=o.id where o.store_id=$1 and o.delivery_date=$2
+          order by k.id for share of k`,[storeId,deliveryDate]);
+      }
+      const existing = await loadStoreOrder(storeId,deliveryDate,client);
+      checkEditVersion(raw.orderVersion,existing?.orderVersion,{current:existing});
+      const activeIds = config.pilot ? preserveUnavailable(items,existing,raw.removedUnavailable) : ids;
       const { rows } = await client.query<{ id: number }>(
         `insert into store_orders (store_id, delivery_date, comment, created_by, updated_by)
          values ($1, $2, $3, $4, $4)
@@ -215,7 +252,7 @@ storeRouter.put(
       const id = rows[0].id;
       // Повторная проверка внутри транзакции: фасовку могли снять с продажи
       // или удалить между предварительной проверкой и вставкой строк.
-      await ensureOrderableSkus(ids, { client, lock: true });
+      await ensureOrderableSkus(activeIds, { client, lock: true });
       await client.query('delete from store_order_items where order_id = $1', [id]);
       for (const item of items) {
         await client.query(
@@ -223,19 +260,14 @@ storeRouter.put(
           [id, item.packagingId, item.qty]
         );
       }
-      return id;
-    });
-
-    await audit(req.user, {
-      action: existing.length ? 'update' : 'create',
-      entity: 'store_order',
-      entityId: orderId,
-      title: `Заказ магазина на ${deliveryDate}`,
-      details: {
-        deliveryDate,
-        positions: items.length,
-        packages: items.reduce((sum, item) => sum + item.qty, 0),
-      },
+      await recordOrderVersion(client,id,'store',req.user);
+      await auditTx(client, req.user, {
+        action: existing ? 'update' : 'create', entity: 'store_order', entityId: id,
+        title: `Заказ магазина на ${deliveryDate}`,
+        details: { deliveryDate, storeId, before: existing && {comment:existing.comment,items:existing.items}, after: { comment, items },
+          positions: items.length, packages: items.reduce((sum, item) => sum + item.qty, 0) },
+      });
+      return loadStoreOrder(storeId,deliveryDate,client);
     });
 
     res.json({
@@ -243,7 +275,7 @@ storeRouter.put(
       cutoffHours,
       deliveryDate,
       deadline: target.deadline,
-      order: await loadStoreOrder(storeId, deliveryDate),
+      order: saved,
     });
   })
 );

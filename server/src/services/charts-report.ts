@@ -13,6 +13,7 @@
  * Ограничение CRM, важное для всех графиков продаж: цены, себестоимость и вес
  * фасовки берутся текущие, снимков цен нет — изменение цены пересчитывает историю.
  */
+import { config } from '../config';
 import { pool } from '../db';
 import { currencySettings } from './settings';
 import { canonName, previousPeriod, salesMeasures, type SalesMeasure } from './sales-report';
@@ -158,12 +159,13 @@ export interface ChartsReport {
   stock: {
     asOf: string;
     total: number;
-    totalQty: number;
+    totalQty: number | null;
+    quantities: Record<string,number>;
     tracked: number;
-    byCategory: { name: string; value: number; qty: number; items: number; belowMin: number }[];
+    byCategory: { name: string; value: number; qty: number | null; quantities: Record<string,number>; items: number; belowMin: number }[];
     belowMin: { name: string; qty: number; min: number; unit: string; value: number }[];
     aging: {
-      buckets: { label: string; value: number; qty: number; items: number }[];
+      buckets: { label: string; value: number; qty: number | null; quantities: Record<string,number>; items: number }[];
       byCategory: { name: string; values: number[] }[];
       allocated: number;
       total: number;
@@ -465,14 +467,14 @@ interface DayMovement {
 /** Журнал склада по дням: приход, расход и корректировки в деньгах и единицах. */
 async function movementDays(until: string): Promise<DayMovement[]> {
   const { rows } = await pool.query<DayMovement>(
-    `select to_char(created_at::date, 'YYYY-MM-DD') as d,
+    `select to_char((created_at at time zone 'Europe/Belgrade')::date, 'YYYY-MM-DD') as d,
             coalesce(sum(qty) filter (where type = 'receipt'), 0)::float8 as "receiptQty",
-            coalesce(sum(qty * unit_cost) filter (where type = 'receipt'), 0)::float8 as "receiptValue",
+            coalesce(sum(qty * unit_cost) filter (where type = 'receipt' or (type='adjustment' and qty>0)), 0)::float8 as "receiptValue",
             coalesce(sum(qty) filter (where type = 'writeoff'), 0)::float8 as "writeoffQty",
-            coalesce(sum(qty * unit_cost) filter (where type = 'writeoff'), 0)::float8 as "writeoffValue",
+            coalesce(sum(qty * unit_cost) filter (where type = 'writeoff' or (type='adjustment' and qty<0)), 0)::float8 as "writeoffValue",
             coalesce(sum(qty) filter (where type = 'adjustment'), 0)::float8 as "adjustQty"
        from movements
-      where created_at::date <= $1::date
+      where (created_at at time zone 'Europe/Belgrade')::date <= $1::date
       group by 1
       order by 1`,
     [until]
@@ -486,6 +488,8 @@ const DOC_TYPE_LABEL: Record<string, string> = {
   map_batch: 'Выпуск партии',
   map_ship: 'Отгрузка готового',
   waybill: 'Сторно накладной',
+  lot_return: 'Возврат поставщику',
+  lot_loss: 'Порча',
   import: 'Приход из накладной',
   batch: 'Партия производства',
   semi: 'Полуфабрикаты',
@@ -495,8 +499,36 @@ const DOC_TYPE_LABEL: Record<string, string> = {
 
 const reasonLabel = (code: string): string => DOC_TYPE_LABEL[code] ?? code;
 
-/** Возраст остатков: партии прихода, из которых ещё не всё списано (FIFO, как в сроках годности). */
-async function agingRows(): Promise<{ category: string; bucket: string; qty: number; value: number; items: number }[]> {
+type Quantities = Record<string,number>;
+function addQty(totals: Quantities, unit:string, qty:number) {
+  if (qty) totals[unit] = round3((totals[unit] ?? 0) + qty);
+}
+function singleQty(totals:Quantities) {
+  const values = Object.values(totals);
+  return values.length > 1 ? null : values[0] ?? 0;
+}
+
+/** В пилоте возраст определяет дата получения каждой оставшейся партии. */
+async function agingRows(): Promise<{ category: string; bucket: string; unit?: string; qty: number; value: number; items: number }[]> {
+  if (config.pilot) {
+    const { rows } = await pool.query(`
+      with base as (
+        select product_id, received_on as d, qty_left as qty, qty_left*unit_cost as amount
+          from stock_lots where status='active' and qty_left>0 and location_code='central'
+        union all
+        select s.product_id,null,s.qty-coalesce(sum(b.qty_left),0),
+               s.qty*s.avg_cost-coalesce(sum(b.qty_left*b.unit_cost),0)
+          from stock s left join stock_lots b on b.product_id=s.product_id and b.status='active' and b.location_code='central'
+         group by s.product_id,s.qty,s.avg_cost having s.qty>coalesce(sum(b.qty_left),0)
+      )
+      select coalesce(c.name,'Без категории') category,
+        case when d is null then 'Не сверено' when d>stock_day then 'Будущий приход'
+             when d>=stock_day-7 then '0–7' when d>=stock_day-30 then '8–30' when d>=stock_day-60 then '31–60' else '60+' end bucket,
+        u.code as unit, sum(qty)::float8 qty, sum(amount)::float8 value, count(distinct product_id)::int items
+      from base join materials m on m.id=product_id and m.active join units u on u.id=m.unit_id left join material_categories c on c.id=m.category_id
+      cross join (select (now() at time zone 'Europe/Belgrade')::date as stock_day) t group by 1,2,3 order by 1,2`);
+    return rows;
+  }
   const { rows } = await pool.query<{ category: string; bucket: string; qty: number; value: number; items: number }>(
     `with r as (
        select i.product_id, w.doc_date as d, coalesce(sum(i.qty), 0)::numeric as q
@@ -1011,25 +1043,29 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
   ]);
 
   const stockTotal = round2(stock.reduce((a, s) => a + s.value, 0));
-  const byCategoryMap = new Map<string, { name: string; value: number; qty: number; items: number; belowMin: number }>();
+  const byCategoryMap = new Map<string, ChartsReport['stock']['byCategory'][number]>();
+  const quantities: Quantities = {};
   for (const s of stock) {
-    const row = byCategoryMap.get(s.category) ?? { name: s.category, value: 0, qty: 0, items: 0, belowMin: 0 };
+    const row = byCategoryMap.get(s.category) ?? { name: s.category, value: 0, qty: 0, quantities: {}, items: 0, belowMin: 0 };
     row.value = round2(row.value + s.value);
-    row.qty = round3(row.qty + s.qty);
+    addQty(quantities,s.unit,s.qty);
+    addQty(row.quantities,s.unit,s.qty);
+    row.qty = singleQty(row.quantities);
     row.items += 1;
     if (s.minStock > 0 && s.qty < s.minStock) row.belowMin += 1;
     byCategoryMap.set(s.category, row);
   }
 
-  const agingOrder = ['0–7', '8–30', '31–60', '60+'];
-  const agingTotals = new Map(agingOrder.map((label) => [label, { value: 0, qty: 0, items: 0 }]));
+  const agingOrder = ['0–7', '8–30', '31–60', '60+', ...(config.pilot ? ['Не сверено','Будущий приход'] : [])];
+  const agingTotals = new Map(agingOrder.map((label) => [label, { value: 0, qty: 0, items: 0, quantities: {} as Quantities }]));
   const agingByCategory = new Map<string, number[]>();
   for (const row of aging) {
     const i = agingOrder.indexOf(row.bucket);
     if (i < 0) continue;
-    const t = agingTotals.get(row.bucket) as { value: number; qty: number; items: number };
+    const t = agingTotals.get(row.bucket)!;
     t.value = round2(t.value + Number(row.value));
     t.qty = round3(t.qty + Number(row.qty));
+    if (row.unit) addQty(t.quantities,row.unit,Number(row.qty));
     t.items += Number(row.items);
     const series = agingByCategory.get(row.category) ?? agingOrder.map(() => 0);
     series[i] = round2(series[i] + Number(row.value));
@@ -1100,7 +1136,7 @@ export async function chartsReport(options: ChartsOptions): Promise<ChartsReport
     byCategoryMap,
     aging,
     agingOrder,
-    agingTotals,
+    quantities, agingTotals,
     agingByCategory,
     movements,
     trend,
@@ -1229,15 +1265,15 @@ async function loadPurchases(from: string, to: string): Promise<PurchaseRows> {
               coalesce(nullif(c.name, ''), 'Без категории') as category,
               to_char(w.doc_date, 'YYYY-MM') as key,
               coalesce(sum(i.qty * i.price), 0)::float8 as spend,
-              coalesce(sum(i.qty), 0)::float8 as qty,
+              coalesce(sum(coalesce(i.stock_qty,i.qty)), 0)::float8 as qty,
               count(distinct w.id)::int as docs,
-              coalesce(sum(i.qty * i.price) / nullif(sum(i.qty), 0), 0)::float8 as price
+              coalesce(sum(i.qty * i.price) / nullif(sum(coalesce(i.stock_qty,i.qty)), 0), 0)::float8 as price
          from waybill_items i
          join waybills w on w.id = i.waybill_id and w.status <> 'reversed'
          join materials m on m.id = i.product_id
          join units u on u.id = m.unit_id
          left join material_categories c on c.id = m.category_id
-        where w.doc_date between $1::date and $2::date
+        where w.doc_date between $1::date and $2::date and m.unit_id=coalesce(i.stock_unit_id,i.unit_id)
         group by 1, 2, 3, 4, 5
         order by m.id, key`,
       [from, to]
@@ -1274,7 +1310,8 @@ interface BuildInput {
   byCategoryMap: Map<string, ChartsReport['stock']['byCategory'][number]>;
   aging: { category: string; bucket: string; qty: number; value: number; items: number }[];
   agingOrder: string[];
-  agingTotals: Map<string, { value: number; qty: number; items: number }>;
+  quantities: Quantities;
+  agingTotals: Map<string, { value: number; qty: number; items: number; quantities: Quantities }>;
   agingByCategory: Map<string, number[]>;
   movements: DayMovement[];
   trend: ChartsReport['stock']['trend'];
@@ -1359,9 +1396,10 @@ function buildReport(input: BuildInput): ChartsReport {
     costBreakdownNote: breakdown.note,
     costCoverage: breakdown.coverage,
     stock: {
-      asOf: iso(new Date()),
+      asOf: config.pilot ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Belgrade'}).format(new Date()) : iso(new Date()),
       total: stockTotal,
-      totalQty: round3(stock.reduce((a, s) => a + s.qty, 0)),
+      quantities: input.quantities,
+      totalQty: singleQty(input.quantities),
       tracked: stock.filter((s) => Number(s.qty) !== 0).length,
       byCategory: [...byCategoryMap.values()].sort((a, b) => b.value - a.value),
       belowMin: stock
@@ -1370,8 +1408,8 @@ function buildReport(input: BuildInput): ChartsReport {
         .map((s) => ({ name: s.name, qty: round3(s.qty), min: round3(s.minStock), unit: s.unit, value: round2(s.value) })),
       aging: {
         buckets: agingOrder.map((label) => {
-          const t = agingTotals.get(label) as { value: number; qty: number; items: number };
-          return { label, value: t.value, qty: t.qty, items: t.items };
+          const t = agingTotals.get(label)!;
+          return { label, value: t.value, quantities: t.quantities, qty: config.pilot ? singleQty(t.quantities) : t.qty, items: t.items };
         }),
         byCategory: [...agingByCategory.entries()]
           .map(([name, values]) => ({ name, values }))

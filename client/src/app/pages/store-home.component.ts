@@ -5,6 +5,9 @@ import { ApiService } from '../core/api.service';
 import { MyStore } from '../core/models';
 import { httpErr } from '../core/format';
 import { ModalComponent } from '../shared/modal.component';
+import { StoreReceiptsComponent } from '../shared/store-receipts.component';
+import { StoreLossesComponent } from '../shared/store-losses.component';
+import { isPilot } from '../core/environment';
 
 /**
  * Страница магазинного сотрудника: карточка своей точки (сотрудники) и
@@ -17,7 +20,7 @@ import { ModalComponent } from '../shared/modal.component';
 @Component({
   selector: 'app-store-home',
   standalone: true,
-  imports: [CommonModule, ModalComponent],
+  imports: [CommonModule, ModalComponent, StoreReceiptsComponent, StoreLossesComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="bar">
@@ -36,6 +39,7 @@ import { ModalComponent } from '../shared/modal.component';
       <p class="muted">Загрузка…</p>
     }
 
+    @if (pilot && store()) { <app-store-receipts /> <app-store-losses /> }
     @if (infoOpen()) {
       <app-modal title="Данные магазина" (closed)="infoOpen.set(false)">
         @if (store(); as s) {
@@ -83,6 +87,7 @@ import { ModalComponent } from '../shared/modal.component';
   ],
 })
 export class StoreHomeComponent implements OnInit {
+  readonly pilot=isPilot;
   private api = inject(ApiService);
   private router = inject(Router);
 

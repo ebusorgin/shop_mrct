@@ -1,0 +1,10 @@
+[Unit]
+Description=MIX pilot backup
+After=postgresql@16-mixpilot.service
+Requires=postgresql@16-mixpilot.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/mixpilot/backup.sh
+Nice=15
+UMask=0077

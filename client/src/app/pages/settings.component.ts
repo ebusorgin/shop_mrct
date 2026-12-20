@@ -6,7 +6,7 @@ import { CommonModule } from '@angular/common';
 import { TranslatePipe } from '@ngx-translate/core';
 import { ApiService } from '../core/api.service';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { AppSettings, DeliveryRule, DocumentsSettings, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, OverheadSettings, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
+import { AppSettings, DeliveryRule, DocumentsSettings, FinishedExpirySettings, GoogleSheet, GptTestResult, LabelItem, OrderHistoryResult, OverheadSettings, PointCard, ProductCatalog, ProductionSettings, RawCategory } from '../core/models';
 import { fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 import { CURRENCY_PRESETS, setCurrencySymbol } from '../core/currency';
 import { packagingLabel } from '../core/packaging-label';
@@ -71,7 +71,7 @@ function isoDateLabel(value: string): string {
 }
 
 /** Разделы верхнего меню настроек. */
-type SettingsTab = 'delivery' | 'currency' | 'production' | 'labor' | 'overheads' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
+type SettingsTab = 'delivery' | 'currency' | 'production' | 'expiry' | 'labor' | 'overheads' | 'gpt' | 'qoder' | 'categories' | 'catalogs' | 'tare' | 'excel' | 'labels' | 'audit';
 
 type ProductionFieldKey = Exclude<keyof ProductionSettings, 'accounts' | 'note'>;
 
@@ -803,6 +803,54 @@ function ruleMatches(from: string, to: string, weekdays: number[], monthDays: nu
       }
     </div>
 
+    <!-- Сроки годности готовой продукции -->
+    <div id="settings-panel-expiry" class="panel settings-section" role="tabpanel"
+         aria-labelledby="settings-tab-expiry" [hidden]="settingsTab() !== 'expiry'"
+         [attr.aria-busy]="expiryLoading()">
+      <h3>⏳ Сроки годности готовой продукции</h3>
+      <p class="muted" style="font-size:12px; margin:0 0 14px; max-width:760px; line-height:1.55">
+        Правила для склада готовой продукции: за сколько дней предупреждать об истечении срока,
+        какой остаточный срок нужен партии при отгрузке и считается ли дата «Годен до» ещё годной.
+      </p>
+      @if (expiryLoading()) {
+        <div class="muted" style="font-size:13px" role="status">Загружаем сроки годности…</div>
+      } @else {
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; align-items:start">
+          <label class="f">Окно предупреждения, дней
+            <input type="number" min="0" max="30" step="1"
+                   [ngModel]="expiryWarningDays() ?? ''" (ngModelChange)="setExpiryDays('warningDays', $event)"
+                   [disabled]="expirySaving()" aria-label="Окно предупреждения, дней" />
+            <span>Партия попадает в «скоро истекает», если до «Годен до» осталось не больше этого числа дней (0–30).</span>
+          </label>
+          <label class="f">Минимальный срок при отгрузке, дней
+            <input type="number" min="0" max="365" step="1"
+                   [ngModel]="expiryMinShelfDaysOnShip() ?? ''" (ngModelChange)="setExpiryDays('minShelfDaysOnShip', $event)"
+                   [disabled]="expirySaving()" aria-label="Минимальный срок при отгрузке, дней" />
+            <span>0 — прежнее правило (годна на дату доставки), N — партия должна быть годна минимум N дней после даты доставки.</span>
+          </label>
+        </div>
+        <div style="margin-top:14px; display:flex; flex-direction:column; gap:4px">
+          <label style="display:flex; gap:10px; align-items:flex-start; cursor:pointer; font-weight:600">
+            <input type="checkbox" [ngModel]="expiryInclusive()" (ngModelChange)="expiryInclusive.set($event)"
+                   [disabled]="expirySaving()" style="width:18px; height:18px; margin:1px 0 0; flex:none"
+                   aria-label="Считать дату «Годен до» включительно" />
+            <span>Считать дату «Годен до» включительно</span>
+          </label>
+          <span class="muted" style="font-size:12px; line-height:1.5">
+            Включено — в день истечения партия ещё годна; выключено — в день истечения уже недоступна.
+          </span>
+        </div>
+        <div class="row" style="margin-top:14px; gap:10px; align-items:center">
+          <button type="button" class="btn primary" (click)="saveFinishedExpiry()"
+                  [disabled]="expirySaving() || expiryLoading() || !expiryValid()">
+            {{ expirySaving() ? 'Сохраняем…' : 'Сохранить' }}
+          </button>
+        </div>
+        @if (expiryErr()) { <div class="err" style="margin-top:10px" role="alert">{{ expiryErr() }}</div> }
+        @else if (expiryMsg()) { <div class="ok-msg" style="margin-top:10px" role="status">{{ expiryMsg() }}</div> }
+      }
+    </div>
+
     <!-- GPT -->
     <!-- Труд и зарплата -->
     <div id="settings-panel-labor" class="panel settings-section" role="tabpanel"
@@ -1367,6 +1415,7 @@ export class SettingsComponent implements OnInit {
   readonly settingsTabs: TabItem[] = [
     { id: 'delivery', label: 'Доставки', icon: '📅', group: 'Документы', buttonId: 'settings-tab-delivery', panelId: 'settings-panel-delivery' },
     { id: 'production', label: 'Реквизиты', icon: '🏭', hint: 'Реквизиты производства', group: 'Документы', buttonId: 'settings-tab-production', panelId: 'settings-panel-production' },
+    { id: 'expiry', label: 'Сроки годности', icon: '⏳', hint: 'Сроки готовой продукции', group: 'Документы', buttonId: 'settings-tab-expiry', panelId: 'settings-panel-expiry' },
     { id: 'labels', label: 'Наклейки', icon: '🏷️', group: 'Документы', buttonId: 'settings-tab-labels', panelId: 'settings-panel-labels' },
     { id: 'currency', label: 'Валюта', icon: '💱', group: 'Цены и затраты', buttonId: 'settings-tab-currency', panelId: 'settings-panel-currency' },
     { id: 'labor', label: 'Труд', hint: 'Труд и зарплата', group: 'Цены и затраты', buttonId: 'settings-tab-labor', panelId: 'settings-panel-labor' },
@@ -1387,6 +1436,7 @@ export class SettingsComponent implements OnInit {
     if (tab === 'excel') this.loadSheet();
     if (tab === 'labels') this.loadLabels();
     if (tab === 'production') this.loadProduction();
+    if (tab === 'expiry') this.loadFinishedExpiry();
     if (tab === 'labor') this.loadLaborPolicy();
     if (tab === 'overheads') this.loadOverheads();
   }
@@ -2186,6 +2236,23 @@ export class SettingsComponent implements OnInit {
     gln: '', phone: '', email: '', accounts: [], note: '',
   });
 
+  // ---- сроки годности готовой продукции (Stage 3) ----
+  readonly expirySettings = signal<FinishedExpirySettings | null>(null);
+  readonly expiryWarningDays = signal<number | null>(3);
+  readonly expiryMinShelfDaysOnShip = signal<number | null>(0);
+  readonly expiryInclusive = signal(false);
+  readonly expiryLoading = signal(false);
+  readonly expirySaving = signal(false);
+  readonly expiryErr = signal('');
+  readonly expiryMsg = signal('');
+  readonly expiryValid = computed(() => {
+    const warningDays = this.expiryWarningDays();
+    const minShelfDaysOnShip = this.expiryMinShelfDaysOnShip();
+    return warningDays != null && Number.isInteger(warningDays) && warningDays >= 0 && warningDays <= 30 &&
+      minShelfDaysOnShip != null && Number.isInteger(minShelfDaysOnShip) &&
+      minShelfDaysOnShip >= 0 && minShelfDaysOnShip <= 365;
+  });
+
   // ---- категории номенклатуры ----
   cats = signal<RawCategory[]>([]);
   catsErr = signal('');
@@ -2606,6 +2673,67 @@ export class SettingsComponent implements OnInit {
         this.prodMsg.set('Реквизиты сохранены — обновите открытую отгрузку, если она уже на экране.');
       },
       error: (e: unknown) => { this.prodSaving.set(false); this.prodErr.set(httpErr(e)); },
+    });
+  }
+
+  /** Сроки годности: черновик перечитывается при каждом открытии вкладки. */
+  loadFinishedExpiry(): void {
+    if (this.expiryLoading()) return;
+    this.expiryLoading.set(true);
+    this.expiryErr.set('');
+    this.expiryMsg.set('');
+    this.api.finishedExpirySettings$().pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.expiryLoading.set(false)),
+    ).subscribe({
+      next: (s) => this.applyFinishedExpiry(s),
+      error: (e: unknown) => this.expiryErr.set(`Не удалось загрузить сроки годности: ${httpErr(e)}`),
+    });
+  }
+
+  private applyFinishedExpiry(s: FinishedExpirySettings): void {
+    this.expirySettings.set(s);
+    this.expiryWarningDays.set(s.warningDays);
+    this.expiryMinShelfDaysOnShip.set(s.minShelfDaysOnShip);
+    this.expiryInclusive.set(s.expiryDateInclusive);
+  }
+
+  setExpiryDays(field: 'warningDays' | 'minShelfDaysOnShip', value: unknown): void {
+    const raw = value === '' || value == null ? null : Number(value);
+    const next = raw != null && Number.isFinite(raw) ? raw : null;
+    if (field === 'warningDays') this.expiryWarningDays.set(next);
+    else this.expiryMinShelfDaysOnShip.set(next);
+  }
+
+  saveFinishedExpiry(): void {
+    if (this.expirySaving() || this.expiryLoading()) return;
+    this.expiryErr.set('');
+    this.expiryMsg.set('');
+    const warningDays = this.expiryWarningDays();
+    const minShelfDaysOnShip = this.expiryMinShelfDaysOnShip();
+    if (warningDays == null || !Number.isInteger(warningDays) || warningDays < 0 || warningDays > 30) {
+      this.expiryErr.set('Окно предупреждения — целое число дней от 0 до 30');
+      return;
+    }
+    if (minShelfDaysOnShip == null || !Number.isInteger(minShelfDaysOnShip) ||
+        minShelfDaysOnShip < 0 || minShelfDaysOnShip > 365) {
+      this.expiryErr.set('Минимальный срок при отгрузке — целое число дней от 0 до 365');
+      return;
+    }
+    this.expirySaving.set(true);
+    this.api.saveFinishedExpirySettings$({
+      warningDays,
+      minShelfDaysOnShip,
+      expiryDateInclusive: this.expiryInclusive(),
+    }).pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.expirySaving.set(false)),
+    ).subscribe({
+      next: (s) => {
+        this.applyFinishedExpiry(s);
+        this.expiryMsg.set('Сроки годности сохранены');
+      },
+      error: (e: unknown) => this.expiryErr.set(`Не удалось сохранить сроки годности: ${httpErr(e)}`),
     });
   }
 

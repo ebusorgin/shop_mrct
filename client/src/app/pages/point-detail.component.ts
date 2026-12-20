@@ -5,6 +5,7 @@ import { forkJoin } from 'rxjs';
 import { ApiService } from '../core/api.service';
 import { PointCard, StatisticsReport, StoreStats } from '../core/models';
 import { fmtMoney, fmtQty, httpErr } from '../core/format';
+import { isPilot } from '../core/environment';
 import { PointFormComponent } from '../shared/point-form.component';
 
 /** Дата «ГГГГ-ММ-ДД» -> «ДД.ММ.ГГГГ». */
@@ -212,12 +213,12 @@ interface TrendChartModel {
           </div>
           <div class="kpi">
             <div class="v">{{ fmtMoney(s.revenue.gross) }}</div>
-            <div class="l">сумма заказов с PDV</div>
+            <div class="l">{{ pilot?'отгружено с PDV':'сумма заказов с PDV' }}</div>
             <div class="k-sub">без PDV: {{ fmtMoney(s.revenue.net) }} · PDV: {{ fmtMoney(s.revenue.vat) }}</div>
           </div>
           <div class="kpi">
             <div class="v">{{ fmtMoney(s.revenue.avgNet) }}</div>
-            <div class="l">средний заказ без PDV</div>
+            <div class="l">{{ pilot?'средняя отгрузка без PDV':'средний заказ без PDV' }}</div>
             <div class="k-sub">за 30 дней: {{ fmtMoney(s.revenue.last30Net) }}</div>
           </div>
           <div class="kpi">
@@ -260,7 +261,7 @@ interface TrendChartModel {
           </div>
 
           <div class="panel">
-            <h3>Сумма заказов по месяцам <small class="muted">· без PDV, 12 месяцев</small></h3>
+            <h3>{{ pilot?'Отгрузки по месяцам':'Сумма заказов по месяцам' }} <small class="muted">· без PDV, 12 месяцев</small></h3>
             @if (hasMonthly()) {
               <div class="chart">
                 @for (m of s.monthly; track m.month) {
@@ -411,7 +412,7 @@ interface TrendChartModel {
               </tbody>
             </table>
           } @else {
-            <div class="muted small">Заказов ещё не было.</div>
+            <div class="muted small">{{ pilot?'Пока нет отгрузок.':'Заказов ещё не было.' }}</div>
           }
         </div>
 
@@ -534,6 +535,7 @@ interface TrendChartModel {
   ],
 })
 export class PointDetailComponent implements OnInit {
+  readonly pilot = isPilot;
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -800,7 +802,7 @@ export class PointDetailComponent implements OnInit {
     const seq = ++this.statSeq;
     const { from, to } = statRange(this.period());
     this.statLoading.set(true);
-    this.api.statisticsReport$({ from, to, storeId: this.id }).subscribe({
+    this.api.statisticsReport$({ from, to, storeId: this.id, issuedOnly:this.pilot }).subscribe({
       next: (report) => {
         if (seq !== this.statSeq) return;
         this.stat.set(report);

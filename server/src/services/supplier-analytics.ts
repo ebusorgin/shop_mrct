@@ -216,10 +216,10 @@ export async function supplierAnalytics(input: { from: string; to: string; kind:
     pool.query<ItemRow>(`
       select w.supplier, i.product_id as material_id, m.name, u.code as unit, u.dimension as dim,
              coalesce(c.name, 'Без категории') as category,
-             i.qty::float8 as qty, (i.qty * i.price)::float8 as net
+             coalesce(i.stock_qty,i.qty)::float8 as qty, (i.qty * i.price)::float8 as net
         from waybill_items i
         join waybills w on w.id = i.waybill_id
-        join materials m on m.id = i.product_id
+        join materials m on m.id = i.product_id and m.unit_id=coalesce(i.stock_unit_id,i.unit_id)
         join units u on u.id = m.unit_id
         left join material_categories c on c.id = m.category_id
        where w.status <> 'reversed' and w.doc_date between $1::date and $2::date`, [from, to]),
@@ -241,10 +241,10 @@ export async function supplierAnalytics(input: { from: string; to: string; kind:
   const prevItemsQ = await pool.query<ItemRow>(`
     select w.supplier, i.product_id as material_id, m.name, u.code as unit, u.dimension as dim,
            coalesce(c.name, 'Без категории') as category,
-           i.qty::float8 as qty, (i.qty * i.price)::float8 as net
+           coalesce(i.stock_qty,i.qty)::float8 as qty, (i.qty * i.price)::float8 as net
       from waybill_items i
       join waybills w on w.id = i.waybill_id
-      join materials m on m.id = i.product_id
+      join materials m on m.id = i.product_id and m.unit_id=coalesce(i.stock_unit_id,i.unit_id)
       join units u on u.id = m.unit_id
       left join material_categories c on c.id = m.category_id
      where w.status <> 'reversed' and w.doc_date between $1::date and $2::date`, [prevFrom, prevTo]);

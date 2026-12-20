@@ -3,6 +3,7 @@
  * Ключи создаются один раз и лежат в app_settings (ключ push), наружу отдаётся только публичный.
  */
 import * as webpush from 'web-push';
+import { config } from '../config';
 import { pool } from '../db';
 
 export interface PushPayload {
@@ -70,7 +71,7 @@ export async function pushPublicKey(): Promise<string> {
 }
 
 async function deliver(subscriptions: SubscriptionRow[], payload: PushPayload): Promise<number> {
-  if (!subscriptions.length) return 0;
+  if (!config.jobs.push || !subscriptions.length) return 0;
   await vapid();
   const data = JSON.stringify(payload);
   let sent = 0;

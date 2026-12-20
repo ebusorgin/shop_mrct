@@ -93,6 +93,19 @@ export class ApiService {
   }
 
   /** Сроки годности по партиям прихода (FIFO): остаток раскладывается по накладным. */
+  stockLots$(productId: number) {
+    return this.http.get<M.StockLot[]>(`${this.base}/stock/lots`, { params: { productId } });
+  }
+  startCount$(productId: number) {
+    return this.http.post<M.StockCount>(`${this.base}/stock/counts`, { productId });
+  }
+  confirmStockLots$(countId: number, parts: M.ReceiptPart[], reason: string) {
+    return this.http.post<{lotIds: number[]}>(`${this.base}/stock/opening`, { countId, parts, reason });
+  }
+  lotAct$(body: object) {
+    return this.http.post<{id: number; delta: number; value: number}>(`${this.base}/stock/lot-acts`, body);
+  }
+
   stockNearExpiry$(limit = 200): Observable<M.NearExpiryRow[]> {
     return this.http.get<M.NearExpiryRow[]>(`${this.base}/stock/near-expiry`, { params: { limit: String(limit) } });
   }
@@ -101,7 +114,7 @@ export class ApiService {
     Object.entries(params).forEach(([k, v]) => (hp = hp.set(k, v)));
     return this.http.get<M.Movement[]>(`${this.base}/stock/movements`, { params: hp });
   }
-  adjust(body: { productId: number; delta: number; comment?: string }): Observable<unknown> {
+  adjust(body: { productId: number; delta: number; comment?: string; expectedQty?: number }): Observable<unknown> {
     return this.http.post(`${this.base}/stock/adjustments`, body);
   }
 
@@ -111,8 +124,8 @@ export class ApiService {
   createWaybill(body: unknown): Observable<{ id: number }> {
     return this.http.post<{ id: number }>(`${this.base}/waybills`, body);
   }
-  reverseWaybill$(id: number): Observable<{ ok: boolean; productsRecalculated: number }> {
-    return this.http.post<{ ok: boolean; productsRecalculated: number }>(`${this.base}/waybills/${id}/reverse`, {});
+  reverseWaybill$(id: number, reason?: string): Observable<{ ok: boolean; productsRecalculated: number }> {
+    return this.http.post<{ ok: boolean; productsRecalculated: number }>(`${this.base}/waybills/${id}/reverse`, { reason });
   }
 
   // ---- импорт накладных из файлов (GPT) ----
@@ -247,7 +260,8 @@ export class ApiService {
     });
   }
   /** Сохранить или изменить заказ до срока приёма (только магазин). */
-  saveStoreOrder$(body: { deliveryDate: string; comment: string; items: M.StoreOrderItem[] }): Observable<M.StoreOrderWindow> {
+  saveStoreOrder$(body: { deliveryDate: string; comment: string; items: M.StoreOrderItem[];
+    orderVersion?: string; removedUnavailable?: number[] }): Observable<M.StoreOrderWindow> {
     return this.http.put<M.StoreOrderWindow>(`${this.base}/store/orders/current`, body);
   }
 
@@ -295,8 +309,8 @@ export class ApiService {
     return this.http.get(`${this.base}/orders/report/pdf`, { params, responseType: 'blob', observe: 'response' });
   }
   /** Изменить количество упаковок позиции в заказе (офис) — строка заказа перезаписывается. */
-  setReportLineQty$(orderId: number, packagingId: number, qty: number): Observable<{ ok: boolean }> {
-    return this.http.put<{ ok: boolean }>(`${this.base}/orders/report/line`, { orderId, packagingId, qty });
+  setReportLineQty$(orderId: number, packagingId: number, qty: number, orderVersion?: string): Observable<{ ok: boolean }> {
+    return this.http.put<{ ok: boolean }>(`${this.base}/orders/report/line`, { orderId, packagingId, qty, orderVersion });
   }
   /** Правка выписанного документа (админ): количество упаковок, цена и себестоимость строк. */
   updateReportLines$(body: {
@@ -392,8 +406,10 @@ export class ApiService {
     to: string;
     storeId?: number | null;
     catalogId?: number | null;
+    issuedOnly?: boolean;
   }): Observable<M.StatisticsReport> {
     let hp = new HttpParams().set('from', params.from).set('to', params.to);
+    if (params.issuedOnly) hp = hp.set('issuedOnly','1');
     if (params.storeId != null) hp = hp.set('storeId', String(params.storeId));
     if (params.catalogId != null) hp = hp.set('catalogId', String(params.catalogId));
     return this.http.get<M.StatisticsReport>(`${this.base}/reports/statistics`, { params: hp });
@@ -481,11 +497,12 @@ export class ApiService {
     return this.http.get<M.DeliveryWriteoffPreview>(`${this.base}/orders/delivery-writeoff/preview`, { params });
   }
   /** Провести ручное списание склада по доставке. */
-  deliveryWriteoff$(date: string, storeId?: number | null): Observable<M.DeliveryWriteoffResult> {
+  deliveryWriteoff$(date: string, storeId: number | null, commandKey: string, version?: string): Observable<M.DeliveryWriteoffResult> {
     return this.http.post<M.DeliveryWriteoffResult>(`${this.base}/orders/delivery-writeoff`, {
       date,
       storeId: storeId ?? null,
-    });
+      version,
+    }, { headers: { 'Idempotency-Key': commandKey } });
   }
 
   /** История заказов своего магазина (только магазин). */
@@ -581,6 +598,13 @@ export class ApiService {
   saveProductionSettings$(body: M.ProductionSettings): Observable<M.ProductionSettings> {
     return this.http.put<M.ProductionSettings>(`${this.base}/settings/production`, body);
   }
+  /** Правила сроков годности готовой продукции: окно предупреждения, минимальный срок при отгрузке, включительность даты. */
+  finishedExpirySettings$(): Observable<M.FinishedExpirySettings> {
+    return this.http.get<M.FinishedExpirySettings>(`${this.base}/settings/finished-expiry`);
+  }
+  saveFinishedExpirySettings$(body: M.FinishedExpirySettings): Observable<M.FinishedExpirySettings> {
+    return this.http.put<M.FinishedExpirySettings>(`${this.base}/settings/finished-expiry`, body);
+  }
 
   // ---- категории сырья (в настройках, только админ) ----
   rawCategories$(): Observable<M.RawCategory[]> { return this.http.get<M.RawCategory[]>(`${this.base}/settings/raw-categories`); }
@@ -625,6 +649,18 @@ export class ApiService {
     return this.http.post<M.GoogleSheet>(`${this.base}/settings/google-sheet/sync`, {});
   }
   /** Импорт истории заказов магазинов из сохранённых листов в архив заказов. */
+  compareOrders$(date: string, token?: string): Observable<M.OrderHistoryResult> {
+    return this.http.post<M.OrderHistoryResult>(`${this.base}/orders/history`, { date, token });
+  }
+
+  orderConflicts$(): Observable<M.OrderConflict[]> {
+    return this.http.get<M.OrderConflict[]>(`${this.base}/orders/history/conflicts`);
+  }
+
+  keepOrder$(id: string, reason: string, version:string) {
+    return this.http.post(`${this.base}/orders/history/conflicts/${id}/keep`, { reason, version });
+  }
+
   syncOrderHistory$(): Observable<M.OrderHistoryResult> {
     return this.http.post<M.OrderHistoryResult>(`${this.base}/settings/google-sheet/order-history`, {});
   }

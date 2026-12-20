@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, signal } from '@angular/core';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval, startWith, switchMap } from 'rxjs';
+import { interval } from 'rxjs';
 import { TranslatePipe, TranslateDirective } from '@ngx-translate/core';
 import { AuthService } from './core/auth.service';
 import { LangService, AppLang } from './core/lang.service';
@@ -11,6 +11,7 @@ import { ToastService } from './core/toast.service';
 import { NotificationsResponse } from './core/models';
 import { setCurrencySymbol } from './core/currency';
 import { ToastComponent } from './shared/toast.component';
+import { isPilot } from './core/environment';
 
 @Component({
   selector: 'app-root',
@@ -18,6 +19,7 @@ import { ToastComponent } from './shared/toast.component';
   imports: [RouterOutlet, ToastComponent, TranslatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @if (pilot) { <div class="pilot-badge">ТЕСТ · Учебные данные</div> }
     @if (auth.user(); as u) {
       <div class="shell">
         <header class="topbar">
@@ -94,6 +96,10 @@ import { ToastComponent } from './shared/toast.component';
     <app-toast />
   `,
   styles: [`
+    .pilot-badge { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 9999;
+      padding: 3px 14px; border-radius: 8px 8px 0 0; background: #ffe298; color: #533300;
+      font: 700 12px/18px system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+    @media print { .pilot-badge { display: block; position: static; transform: none; } }
     .unread-pill { margin-left: auto; font-style: normal; font-size: 11px; font-weight: 700;
       background: var(--brand-yellow); color: #3b2f00; border-radius: 999px; padding: 1px 7px; }
     .side-push { width: 100%; margin-top: 6px; padding: 6px 8px; font-size: 12px; text-align: left;
@@ -109,6 +115,7 @@ import { ToastComponent } from './shared/toast.component';
   `],
 })
 export class AppComponent {
+  readonly pilot = isPilot;
   auth = inject(AuthService);
   langSvc = inject(LangService);
   push = inject(PushService);
@@ -149,12 +156,7 @@ export class AppComponent {
         }
       });
     // опрос уведомлений: колокольчик в меню обновляется без перезагрузки
-    interval(60000)
-      .pipe(startWith(0), switchMap(() => this.api.notifications$()), takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (r) => this.applyNotifications(r),
-        error: () => undefined,
-      });
+    interval(60000).pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.refreshUnread());
   }
 
   menu = signal(false);
@@ -211,7 +213,8 @@ export class AppComponent {
   ];
 
   private refreshUnread(): void {
-    if (!this.auth.user()) return;
+    const user=this.auth.user();
+    if (!user || user.storeId!=null) return;
     this.api.notifications$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (r) => this.applyNotifications(r),
       error: () => undefined,

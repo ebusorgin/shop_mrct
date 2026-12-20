@@ -1,0 +1,35 @@
+[Unit]
+Description=MIX CRM pilot
+Requires=mixpilot.socket postgresql@16-mixpilot.service
+After=mixpilot.socket postgresql@16-mixpilot.service
+
+[Service]
+User=mixpilot
+Group=mixpilot
+WorkingDirectory=/opt/mixpilot/current/server
+EnvironmentFile=/etc/mixpilot/runtime.env
+EnvironmentFile=/opt/mixpilot/current/build.env
+ExecStart=/opt/node-v26.13.1-linux-x64/bin/node dist/index.js
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+MemoryMax=384M
+CPUQuota=70%
+TasksMax=64
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+InaccessiblePaths=-/opt/mixmarkt-crm -/run/postgresql -/var/lib/postgresql -/opt/qodercli -/opt/linija-school -/var/backups -/etc/mixpilot
+ReadWritePaths=/var/lib/mixpilot/uploads
+
+[Install]
+WantedBy=multi-user.target

@@ -1,3 +1,5 @@
+import { AuthService } from '../core/auth.service';
+import { isPilot } from '../core/environment';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -8,6 +10,7 @@ import { RawCategory, RawProductRef, StockRow } from '../core/models';
 import { fmtCost, fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 import { ProductEditComponent } from './product-edit.component';
 import { ProductCardComponent, ProductCardTab } from './product-card.component';
+import { StockLotsComponent } from './stock-lots.component';
 import { ModalComponent } from './modal.component';
 
 /** Что выбрано в левой колонке: все позиции, нераспределённые или конкретная категория. */
@@ -15,6 +18,9 @@ type CatSel = number | 'all' | 'none';
 
 /** Позиция номенклатуры с текущим остатком склада. */
 interface ItemRow extends RawProductRef {
+  uncovered: number;
+  hasLots: boolean;
+  missing: boolean;
   qty: number;
   avgCost: number;
   low: boolean;
@@ -28,7 +34,7 @@ interface ItemRow extends RawProductRef {
 @Component({
   selector: 'app-stock-items',
   standalone: true,
-  imports: [CommonModule, FormsModule, ProductEditComponent, ProductCardComponent, RouterLink, ModalComponent],
+  imports: [CommonModule, FormsModule, ProductEditComponent, ProductCardComponent, RouterLink, ModalComponent, StockLotsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .nm { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 14px; align-items: start; }
@@ -89,7 +95,7 @@ interface ItemRow extends RawProductRef {
         <div class="side-t"><span>Категории</span><span>{{ cats().length }}</span></div>
         <button type="button" class="cat-row" [class.on]="selected() === 'all'" (click)="pick('all')">
           <span class="cat-nm">Все позиции</span>
-          <span class="cnt">{{ all().length }}</span>
+          <span class="cnt">{{ totalCount() }}</span>
         </button>
         <button type="button" class="cat-row" [class.on]="selected() === 'none'" (click)="pick('none')">
           <span class="cat-nm">Без категории</span>
@@ -111,6 +117,11 @@ interface ItemRow extends RawProductRef {
 
       <section class="main">
         <div class="tools">
+          @if (pilot && reconcile()) {
+            <a class="btn sm" routerLink="/stock" [queryParams]="{tab:'items'}">Весь склад</a>
+          } @else if (pilot && mismatches()) {
+            <a class="btn sm" routerLink="/stock" [queryParams]="{tab:'items',reconcile:-1}">Сверить партии · {{ mismatches() }}</a>
+          }
           <input type="search" placeholder="🔍 поиск по названию…" [ngModel]="q()" (ngModelChange)="onSearch($event)" />
           <label class="low-t">
             <input type="checkbox" [ngModel]="onlyLow()" (ngModelChange)="onLow($event)" /> только заканчивающиеся
@@ -124,6 +135,12 @@ interface ItemRow extends RawProductRef {
           <b>{{ selectedTitle() }}</b>
           <span class="muted">{{ rows().length }} поз.</span>
         </div>
+        @if (pilot && reconcile()) {
+          <p class="muted" style="margin:0 12px 8px;font-size:12px;line-height:1.45">
+            Фильтр сверки партий: показаны только позиции с расхождением склада и партий.
+            Счётчики слева учитывают этот фильтр.
+          </p>
+        }
 
         <table class="tbl stack">
           <tr class="th-row">
@@ -148,13 +165,28 @@ interface ItemRow extends RawProductRef {
                 }
               </td>
               <td data-l="ед."><span class="unit">{{ p.unitCode || '—' }}</span></td>
-              <td class="num" data-l="остаток" [class.red]="p.low">{{ fmtQty(p.qty, p.unitCode || '') }}</td>
+              <td class="num" data-l="остаток" [class.red]="p.low">
+                @if (pilot && p.missing) { <span class="muted">нет записи</span> }
+                @else { {{ fmtQty(p.qty, p.unitCode || '') }} }
+                @if (pilot && p.uncovered) {
+                  <br><small class="badge amber">{{ p.uncovered > 0 ? 'без партии' : 'избыток в партиях' }}
+                    {{ fmtQty(p.uncovered > 0 ? p.uncovered : -p.uncovered, p.unitCode || '') }}</small>
+                  @if (reconcile()) {
+                    <br><small>В партиях {{ fmtQty(p.qty - p.uncovered, p.unitCode || '') }} · расход заблокирован</small>
+                  }
+                }
+              </td>
               <td class="num muted" data-l="мин.">{{ p.minStock && p.minStock > 0 ? fmtQty(p.minStock, p.unitCode || '') : '—' }}</td>
               <td class="num muted" data-l="себест.">{{ fmtCost(p.avgCost, p.unitCode || '') }}</td>
               <td class="num" data-l="сумма">{{ fmtMoney(p.qty * p.avgCost) }}</td>
               <td class="num muted" data-l="срок">{{ p.shelfLifeDays ? p.shelfLifeDays + ' дн.' : '—' }}</td>
               <td class="acts no-l">
-                <button type="button" class="btn sm" (click)="$event.stopPropagation(); startAdjust(p)" title="Корректировать остаток">корр.</button>
+                @if (pilot) {
+                  <button type="button" class="btn sm" (click)="$event.stopPropagation(); lotItem.set(p)">Партии</button>
+                }
+                @if (!pilot || (auth.isAdmin() && !p.hasLots)) {
+                  <button type="button" class="btn sm" (click)="$event.stopPropagation(); startAdjust(p)" title="Корректировать остаток">корр.</button>
+                }
                 <button type="button" class="btn sm" (click)="$event.stopPropagation(); showMovements(p.name)" title="История движений">история</button>
                 <button type="button" class="btn sm" (click)="$event.stopPropagation(); openCard(p, 'edit')" title="Редактировать позицию">✎</button>
               </td>
@@ -181,6 +213,9 @@ interface ItemRow extends RawProductRef {
       </section>
     </div>
 
+    @if (lotItem(); as item) {
+      <app-stock-lots [product]="item" (changed)="load()" (closed)="lotItem.set(null)" />
+    }
     @if (adjusting(); as a) {
       <app-modal title="Корректировка остатка" (closed)="cancelAdjust()">
         <div class="adj-head">
@@ -200,7 +235,7 @@ interface ItemRow extends RawProductRef {
         </p>
         <div modalFooter>
           <button class="btn" (click)="cancelAdjust()">Отмена</button>
-          <button class="btn primary" [disabled]="adjustQty === null || adjustQty === a.qty" (click)="doAdjust()">Провести</button>
+          <button class="btn primary" [disabled]="adjustQty === null || adjustQty === a.qty || (pilot && !adjustComment.trim())" (click)="doAdjust()">Провести</button>
         </div>
       </app-modal>
     }
@@ -216,6 +251,10 @@ interface ItemRow extends RawProductRef {
   `,
 })
 export class StockItemsComponent implements OnInit {
+  readonly pilot = isPilot;
+  readonly auth = inject(AuthService);
+  readonly reconcile = signal<number | null>(null);
+  readonly mismatches = computed(() => [...this.stock().values()].filter(s => s.uncovered).length);
   private api = inject(ApiService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -234,6 +273,7 @@ export class StockItemsComponent implements OnInit {
   carding = signal<ItemRow | null>(null);
   cardTab = signal<ProductCardTab>('usage');
 
+  lotItem = signal<ItemRow | null>(null);
   adjusting = signal<ItemRow | null>(null);
   adjustQty: number | null = null;
   adjustComment = '';
@@ -287,10 +327,15 @@ export class StockItemsComponent implements OnInit {
     // переход с панели «заканчивающиеся» несёт ?low=1
     this.route.queryParams.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((p) => {
       this.onlyLow.set(p['low'] === '1');
+      this.reconcile.set(this.pilot && p['reconcile'] ? Number(p['reconcile']) : null);
+      if (this.reconcile()) {
+        this.selected.set('all');
+        this.q.set('');
+      }
     });
   }
 
-  private load(): void {
+  load(): void {
     this.api.rawCategories$().subscribe({
       next: (r) => this.cats.set(r),
       error: (e) => this.err.set(httpErr(e)),
@@ -310,7 +355,7 @@ export class StockItemsComponent implements OnInit {
   }
 
   countOf(catId: number): number {
-    return this.all().filter((p) => p.categoryId === catId).length;
+    return this.baseRows().filter((p) => p.categoryId === catId).length;
   }
 
   catOf(catId: number | null | undefined): RawCategory | undefined {
@@ -318,23 +363,29 @@ export class StockItemsComponent implements OnInit {
     return this.cats().find((c) => c.id === catId);
   }
 
-  unassigned = computed(() => this.all().filter((p) => p.categoryId == null));
+  totalCount = computed(() => this.baseRows().length);
+  unassigned = computed(() => this.baseRows().filter((p) => p.categoryId == null));
 
-  rows = computed<ItemRow[]>(() => {
-    const s = this.selected();
+  /** Позиции с остатками до фильтра по выбранной категории: счётчики слева и список сходятся. */
+  private baseRows = computed<ItemRow[]>(() => {
     const needle = this.q().trim().toLowerCase();
     const stock = this.stock();
     return this.all()
-      .filter((p) => s === 'all' || (s === 'none' ? p.categoryId == null : p.categoryId === s))
-      .filter((p) => !needle || p.name.toLowerCase().includes(needle))
       .map((p) => {
         const st = stock.get(p.id);
         const qty = st?.qty ?? 0;
         const min = p.minStock ?? 0;
-        return { ...p, qty, avgCost: st?.avgCost ?? 0, low: min > 0 && qty < min };
+        return { ...p, qty, uncovered: st?.uncovered ?? 0, hasLots: !!st?.hasLots, missing: !st, avgCost: st?.avgCost ?? 0, low: min > 0 && qty < min };
       })
+      .filter((p) => !needle || p.name.toLowerCase().includes(needle))
+      .filter(p => this.reconcile() === -1 ? !!p.uncovered : !this.reconcile() || p.id === this.reconcile())
       .filter((p) => !this.onlyLow() || p.low)
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  });
+
+  rows = computed<ItemRow[]>(() => {
+    const s = this.selected();
+    return this.baseRows().filter((p) => s === 'all' || (s === 'none' ? p.categoryId == null : p.categoryId === s));
   });
 
   selectedTitle = computed(() => {
@@ -388,7 +439,7 @@ export class StockItemsComponent implements OnInit {
     const delta = this.adjustQty - r.qty;
     if (delta === 0) { this.msg.set('Остаток не изменился'); return; }
     this.err.set('');
-    this.api.adjust({ productId: r.id, delta, comment: this.adjustComment || 'инвентаризация' }).subscribe({
+    this.api.adjust({ productId: r.id, delta, expectedQty: r.qty, comment: this.adjustComment || 'инвентаризация' }).subscribe({
       next: () => {
         this.adjusting.set(null);
         this.msg.set(`Корректировка «${r.name}» на ${delta > 0 ? '+' : ''}${trim(delta)} ${r.unitCode ?? ''} проведена ✓`);

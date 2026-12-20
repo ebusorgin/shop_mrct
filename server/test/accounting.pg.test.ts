@@ -13,7 +13,7 @@ test('А3 · смешанный остаток блокирует расчёт �
   const preview = await (await f.api('office', 'orders/delivery-writeoff/preview?date=' + f.date)).json();
   assert.equal(preview.canPost, false);
   assert.equal(preview.lines.find((l: { productId: number }) => l.productId === f.cabbage).uncovered, 300);
-  const post = await f.api('office', 'orders/delivery-writeoff', { date: f.date }, 'POST', 'mixed-stock');
+  const post = await f.api('office', 'orders/delivery-writeoff', { date: f.date, version:preview.version }, 'POST', 'mixed-stock');
   assert.equal(post.status, 409);
   assert.match((await post.json()).error, /300/);
   assert.deepEqual(await f.balances(), original);
@@ -59,8 +59,9 @@ test('G11 · А5 · смена веса фасовки после выписки
 });
 
 test('А7 · два одновременных запроса с одним ключом возвращают один результат, замена параметров запрещена', async () => {
+  const {version} = await (await f.api('office','orders/delivery-writeoff/preview?date='+f.date+'&storeId=901')).json();
   const post = (storeId: number, key?: string) =>
-    f.api('office', 'orders/delivery-writeoff', { date: f.date, storeId }, 'POST', key);
+    f.api('office', 'orders/delivery-writeoff', { date: f.date, storeId, version }, 'POST', key);
   assert.equal((await post(901)).status, 400);
   const key = 'same-writeoff-key';
   const [a, b] = await Promise.all([post(901, key), post(901, key)]);
@@ -124,7 +125,7 @@ test('А4 · сравнение не пишет данные, конфликт �
   assert.equal(queue[0].proposed[0].qty, 4);
   const keep = 'orders/history/conflicts/' + queue[0].id + '/keep';
   assert.equal((await f.api('office', keep, { reason: 'сверено' })).status, 403);
-  assert.equal((await f.api('admin', keep, { reason: 'сверено' })).status, 200);
+  assert.equal((await f.api('admin', keep, { reason: 'сверено', version:queue[0].version })).status, 200);
   assert.equal((await compare(comparison.token)).status, 200);
   assert.deepEqual(await (await f.api('admin', 'orders/history/conflicts')).json(), []);
   assert.deepEqual(await f.northQty(), [2]);
@@ -183,10 +184,12 @@ test('А6 · сбой аудита откатывает строку заказ�
   const { rows: [row] } = await f.pool.query(`select order_id as "orderId",packaging_id as "packagingId"
     from store_order_items order by order_id limit 1`);
   const original = await f.balances();
-  const edit = await f.api('office', 'orders/report/line', { ...row, qty: 5 }, 'PUT');
+  const {order} = await (await f.api('north','store/orders/current?date='+f.date)).json();
+  const edit = await f.api('office', 'orders/report/line', { ...row, qty: 5, orderVersion:order.orderVersion }, 'PUT');
   assert.equal(edit.status, 500);
   assert.deepEqual(await f.northQty(), [2]);
-  const post = () => f.api('office', 'orders/delivery-writeoff', { date: f.date }, 'POST', 'audit-failure-key');
+  const {version} = await (await f.api('office','orders/delivery-writeoff/preview?date='+f.date)).json();
+  const post = () => f.api('office', 'orders/delivery-writeoff', { date: f.date,version }, 'POST', 'audit-failure-key');
   assert.equal((await post()).status, 500);
   assert.deepEqual(await f.balances(), original);
   assert.equal((await f.pool.query('select 1 from store_delivery_writeoffs')).rowCount, 0);

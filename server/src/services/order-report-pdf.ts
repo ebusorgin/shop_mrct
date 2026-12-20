@@ -238,12 +238,27 @@ function renderDocument(doc: PDFKit.PDFDocument, d: ReportDoc): void {
 
   y = drawTableHead(doc, y);
   const bottomLimit = PAGE.height - MARGIN - 40;
+  const batchHeight = 14;
   d.lines.forEach((line, index) => {
-    if (y + rowHeight(doc, line) > bottomLimit) {
+    if (y + rowHeight(doc, line) + (line.batches?.length ? batchHeight : 0) > bottomLimit) {
       doc.addPage();
       y = drawTableHead(doc, MARGIN);
     }
     y = drawLine(doc, line, index, y);
+    // Длинный список партий переносится построчно, суммы строки не дублируются.
+    for (const batch of line.batches ?? []) {
+      if (y + batchHeight > bottomLimit) {
+        doc.addPage();
+        y = drawTableHead(doc, MARGIN);
+      }
+      const x = MARGIN + COLS[0].w;
+      doc.lineWidth(0.4).strokeColor('#555555').rect(MARGIN, y, CONTENT_W, batchHeight).stroke();
+      doc.moveTo(x, y).lineTo(x, y + batchHeight).stroke();
+      doc.font('regular').fontSize(7.5).fillColor('#333333');
+      doc.text(String(index + 1), MARGIN + 2, y + 2.8, { lineBreak: false });
+      doc.text(batch.label, x + 2, y + 2.8, { lineBreak: false });
+      y += batchHeight;
+    }
   });
 
   y = drawTotals(doc, d, y + 3 * MM);

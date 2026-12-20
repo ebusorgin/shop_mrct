@@ -13,21 +13,24 @@ export interface NearExpiryRow {
   status: 'expired' | 'soon' | 'unknown';
 }
 
-/**
- * Сроки годности по партиям прихода: остаток склада раскладывается по накладным FIFO.
- * Только чтение; используется панелью и вкладкой «Сроки годности» склада.
- */
+// Полные итоги считаются независимо от лимита подробного списка.
 export async function expiryTotals() {
   if (!config.pilot) return null;
   const { rows: [row] } = await pool.query(`
     with cutoff as (select (now() at time zone 'Europe/Belgrade')::date as local_day),
-    lots as (select l.* from stock_lots l where status='active' and qty_left>0 and location_code='central')
+    lots as (select l.* from stock_lots l where status='active' and qty_left>0 and location_code='central'),
+    gaps as (select u.code, s.qty-coalesce(t.qty,0) as gap
+      from stock s join materials m on s.product_id=m.id and m.active join units u on u.id=m.unit_id
+      left join (select product_id,sum(qty_left) qty from stock_lots where status='active' group by product_id) t
+        on t.product_id=s.product_id)
     select count(*) filter(where expires_on <= local_day)::int expired,
       count(*) filter(where expires_on>local_day and expires_on<=local_day+3)::int soon,
       count(*) filter(where expires_on is null and (expiry_source<>'indefinite' or p.shelf_life_days is not null))::int unknown,
       count(*) filter(where held)::int held,
       count(*) filter(where unit_cost<=0)::int as "unknownCost",
-      (select count(*)::int from stock s where s.qty<>coalesce((select sum(qty_left) from lots l where l.product_id=s.product_id),0)) uncovered
+      (select count(*)::int from gaps where gap<>0) uncovered,
+      (select coalesce(jsonb_object_agg(code,qty),'{}') from
+        (select code,sum(gap) qty from gaps where gap>0 group by code) totals) as "uncoveredByUnit"
     from lots join materials p on p.id=lots.product_id cross join cutoff`);
   return row;
 }

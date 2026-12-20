@@ -55,7 +55,8 @@ async function loadNodes(client: PoolClient, productId: number): Promise<NodeRow
 }
 
 function applyLoss(qty: number, lossPct: number): number {
-  const loss = Math.min(99.999, Math.max(0, lossPct));
+  if (!Number.isFinite(lossPct) || lossPct<0 || lossPct>=100 || !(qty>0)) throw new ApiError(400,'Проверьте расход и потери. Допустимо от 0 до 100% исключительно');
+  const loss = lossPct;
   return qty / (1 - loss / 100);
 }
 
@@ -102,7 +103,9 @@ export async function expandProductNeedTx(
 
 /** Себестоимость одной единицы продукта по текущей средней сырья (г/мл/шт). */
 export async function recipeCostPerUnitTx(client: PoolClient, productId: number): Promise<number> {
-  const need = await expandProductNeedTx(client, productId, 1);
+  const precise = new Map<number,number>();
+  await expandInto(client,productId,1,precise,new Set());
+  const need = [...precise].map(([materialId,qty])=>({materialId,qty}));
   if (!need.length) return 0;
   const ids = need.map((n) => n.materialId);
   const { rows } = await client.query<{ id: number; avg: number }>(

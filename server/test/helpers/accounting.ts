@@ -45,7 +45,7 @@ export function accountingFixture() {
     config.sheetsDatabase = sheets;
     config.uploadsDir = storage;
     config.allowNegativeStock = false;
-    config.jobs = { importQueue: false, documents: false, sheetWatcher: false, push: false };
+    config.jobs = { importQueue: false, documents: false, sheetWatcher: false, push: false, expiry: false };
     config.openaiKey = '';
     for (const role of ['ADMIN', 'OFFICE', 'NORTH', 'SOUTH']) {
       process.env[`PILOT_${role}_PASSWORD`] = randomBytes(16).toString('hex');

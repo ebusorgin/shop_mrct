@@ -86,7 +86,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
                              currency, supplier_pib, total_net, total_vat, total_gross,
                              doc_total_net, doc_total_vat, doc_total_gross,
                              accepted_by, accepted_login, accepted_at)
-       values ($1, $2, coalesce($3::date, current_date), $4, $5, $6, $7, $8,
+       values ($1, $2, coalesce($3::date, (now() at time zone 'Europe/Belgrade')::date), $4, $5, $6, $7, $8,
                coalesce($9, 'RSD'), $10, $11, $12, $13, $14, $15, $16,
                $17, $18, now())
        returning id`,
@@ -171,7 +171,7 @@ export async function ingestWaybill(client: PoolClient, head: WaybillInHead, ite
     const parts = config.pilot && it.parts ? lotParts(it.parts)
       : [{ qty: it.qty, price: it.price ?? 0, ...lotFields({ ...it }) }];
     if (config.pilot) {
-      await checkParts(client, parts, it.qty, money.toFixed(9), pr[0].shelf_life_days);
+      await checkParts(client, parts, it.qty, it.price ?? 0, pr[0].shelf_life_days, it.qty);
     }
     // Последней части достаётся остаток округления складского количества.
     let remaining = qtyBase;

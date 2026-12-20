@@ -55,6 +55,7 @@ interface RecipeDraft {
   unitId: number | null;
   portionQty: number;
   laborHours: number | null;
+  shelfLifeDays: number | null;
   description: string;
   nodes: NodeDraft[];
   skus: SkuDraft[];
@@ -428,6 +429,11 @@ const nextKey = (): number => draftKey++;
                     {{ laborUnitLabel() }}
                     <input type="number" min="0" step="any" [ngModel]="d.laborHours ?? ''"
                            (ngModelChange)="setLaborHours($event)" placeholder="не задано" />
+                  </label>
+                  <label class="f" title="Срок годности в днях: при выпуске подставляется как дата «Годен до» (дата производства + дни). Пусто — дату указывают вручную.">
+                    Срок годности, дней
+                    <input type="number" min="1" max="3650" step="1" [ngModel]="d.shelfLifeDays ?? ''"
+                           (ngModelChange)="setShelfLifeDays($event)" placeholder="не задано" />
                   </label>
                 </div>
                 <div class="sum-status">{{ sumStatus() }}</div>
@@ -932,6 +938,7 @@ export class RecipesComponent implements OnInit {
       unitId: recipe.unitId,
       portionQty: recipe.portionQty,
       laborHours: recipe.laborHours,
+      shelfLifeDays: recipe.shelfLifeDays ?? null,
       description: recipe.description,
       nodes: recipe.nodes.map((n) => ({
         key: nextKey(),
@@ -976,6 +983,13 @@ export class RecipesComponent implements OnInit {
   setLaborHours(value: unknown): void {
     const raw = value == null || value === '' ? null : Number(value);
     this.setField({ laborHours: raw != null && Number.isFinite(raw) && raw >= 0 ? raw : null });
+  }
+
+  setShelfLifeDays(value: unknown): void {
+    const raw = value == null || value === '' ? null : Number(value);
+    this.setField({
+      shelfLifeDays: raw != null && Number.isInteger(raw) && raw >= 1 && raw <= 3650 ? raw : null,
+    });
   }
 
   private componentUnitCode(n: NodeDraft): string | null {
@@ -1244,6 +1258,7 @@ export class RecipesComponent implements OnInit {
       unitId: d.unitId,
       portionQty: d.portionQty,
       laborHours: d.laborHours,
+      shelfLifeDays: d.shelfLifeDays,
       description: d.description,
       nodes: d.nodes.map((n) => ({
         materialId: n.materialId,

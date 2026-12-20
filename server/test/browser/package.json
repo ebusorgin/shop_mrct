@@ -1,0 +1,5 @@
+{
+  "name": "mix-accounting-browser-tests",
+  "private": true,
+  "devDependencies": { "playwright-core": "1.66.0" }
+}

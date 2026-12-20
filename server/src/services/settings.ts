@@ -266,8 +266,8 @@ export function normalizeProduction(raw: unknown): ProductionSettings {
   };
 }
 
-export async function productionSettings(): Promise<ProductionSettings> {
-  const { rows } = await pool.query('select value from app_settings where key = $1', [PRODUCTION_KEY]);
+export async function productionSettings(client: typeof pool | import('pg').PoolClient = pool): Promise<ProductionSettings> {
+  const { rows } = await client.query('select value from app_settings where key = $1', [PRODUCTION_KEY]);
   if (!rows.length) return { ...PRODUCTION_DEFAULTS };
   return normalizeProduction(rows[0].value);
 }
@@ -493,6 +493,71 @@ export async function saveSheetSettings(next: SheetSettings, actor: Actor): Prom
      values ($1, $2::jsonb, now(), $3)
      on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
     [SHEET_KEY, JSON.stringify(next), actor?.login ?? 'system']
+  );
+  return next;
+}
+
+// ---------- правила сроков готовой продукции ----------
+
+export const FINISHED_EXPIRY_KEY = 'finished_expiry';
+
+/** Правила сроков годности готовой продукции: предупреждение, запас к отгрузке, день окончания. */
+export interface FinishedExpirySettings {
+  /** За сколько дней до окончания срока партия считается «скоро истекает» (0..30). */
+  warningDays: number;
+  /** Минимальный запас дней после даты доставки при отгрузке готовой продукции (0..365). */
+  minShelfDaysOnShip: number;
+  /** День окончания срока ещё годен: просрочка наступает на следующий день. */
+  expiryDateInclusive: boolean;
+}
+
+export const FINISHED_EXPIRY_DEFAULTS: FinishedExpirySettings = {
+  warningDays: 3,
+  minShelfDaysOnShip: 0,
+  expiryDateInclusive: false,
+};
+
+export function normalizeFinishedExpiry(raw: unknown): FinishedExpirySettings {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ApiError(400, 'Ожидается объект настроек сроков годности');
+  }
+  const o = raw as Record<string, unknown>;
+  const warning = o.warningDays === undefined ? FINISHED_EXPIRY_DEFAULTS.warningDays : o.warningDays;
+  if (typeof warning !== 'number' || !Number.isInteger(warning) || warning < 0 || warning > 30) {
+    throw new ApiError(400, '«Дней до истечения срока»: целое число от 0 до 30');
+  }
+  const minShelf = o.minShelfDaysOnShip === undefined ? FINISHED_EXPIRY_DEFAULTS.minShelfDaysOnShip : o.minShelfDaysOnShip;
+  if (typeof minShelf !== 'number' || !Number.isInteger(minShelf) || minShelf < 0 || minShelf > 365) {
+    throw new ApiError(400, '«Минимальный запас дней к отгрузке»: целое число от 0 до 365');
+  }
+  const inclusive = o.expiryDateInclusive === undefined ? FINISHED_EXPIRY_DEFAULTS.expiryDateInclusive : o.expiryDateInclusive;
+  if (typeof inclusive !== 'boolean') {
+    throw new ApiError(400, '«День окончания срока годен»: логическое значение true или false');
+  }
+  return { warningDays: warning, minShelfDaysOnShip: minShelf, expiryDateInclusive: inclusive };
+}
+
+export async function finishedExpirySettings(
+  client: typeof pool | import('pg').PoolClient = pool
+): Promise<FinishedExpirySettings> {
+  const { rows } = await client.query('select value from app_settings where key = $1', [FINISHED_EXPIRY_KEY]);
+  if (!rows.length) return { ...FINISHED_EXPIRY_DEFAULTS };
+  try {
+    return normalizeFinishedExpiry(rows[0].value);
+  } catch {
+    return { ...FINISHED_EXPIRY_DEFAULTS };
+  }
+}
+
+export async function saveFinishedExpirySettings(
+  next: FinishedExpirySettings,
+  actor: Actor
+): Promise<FinishedExpirySettings> {
+  await pool.query(
+    `insert into app_settings (key, value, updated_at, updated_by)
+     values ($1, $2::jsonb, now(), $3)
+     on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [FINISHED_EXPIRY_KEY, JSON.stringify(next), actor?.login ?? 'system']
   );
   return next;
 }

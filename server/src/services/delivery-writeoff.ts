@@ -62,6 +62,7 @@ export interface WriteoffRecord {
 }
 
 export interface WriteoffPreview {
+  version?: string;
   date: string;
   storeId: number | null;
   orders: WriteoffOrder[];
@@ -88,7 +89,11 @@ export interface WriteoffResult {
   movements: number;
 }
 
+import { fingerprint, recipeSnapshot } from './order-version';
+
 interface OrderRow {
+  skuId:number;
+  price:number;
   orderId: number;
   storeId: number;
   storeCode: string;
@@ -142,12 +147,13 @@ async function loadOrderRows(client: PoolClient, date: string, storeId: number |
   const { rows } = await client.query<OrderRow>(
     `select o.id as "orderId", o.store_id as "storeId", s.code as "storeCode", s.name as "storeName",
             o.doc_no::text as "docNo",
-            i.qty, i.qty_base as "qtyBase",
+            i.packaging_id as "skuId",i.price,i.qty, i.qty_base as "qtyBase",
             i.product_id as "productId", coalesce(i.pack_name,i.name) as "cardName"
        from store_orders o
        join stores s on s.id = o.store_id
        join ${accountingLines()}
       where o.delivery_date = $1::date
+        ${config.pilot ? 'and not exists(select 1 from pilot_order_versions pv where pv.order_id=o.id and pv.confirmed)' : ''}
         and ($2::int is null or o.store_id = $2)
       order by s.code, o.id, i.pack_name, i.packaging_id`,
     [date, storeId]
@@ -166,6 +172,16 @@ async function buildNeeds(
 ): Promise<{ orders: WriteoffOrder[]; need: Map<number, number> }> {
   const rows = await loadOrderRows(client, date, storeId);
   if (!rows.length) {
+    if (config.pilot) {
+      const production = await client.query(`
+        select 1 from store_orders o join pilot_order_versions v on v.order_id=o.id and v.confirmed
+        where o.delivery_date=$1 and ($2::int is null or o.store_id=$2) limit 1`, [date, storeId]);
+      if (production.rowCount) {
+        throw new ApiError(409,
+          'Заказы переданы в производство. Сырьё списывается при выпуске. Откройте «Выпуск и отгрузка».',
+          { production: true });
+      }
+    }
     throw new ApiError(
       404,
       storeId == null ? 'На эту дату нет заказов магазинов' : 'У этого магазина нет заказа на эту дату'
@@ -252,6 +268,20 @@ async function productLines(client: PoolClient, need: Map<number, number>, date:
   return lines;
 }
 
+async function writeoffVersion(c:PoolClient,date:string,storeId:number|null,lines:WriteoffLine[]) {
+  const rows = await loadOrderRows(c,date,storeId);
+  const recipes = [];
+  for (const row of new Map(rows.map(r=>[r.skuId,r])).values()) {
+    recipes.push(await recipeSnapshot(c,row.productId,row.skuId));
+  }
+  const {rows:stock} = await c.query(`select s.product_id,s.qty,s.avg_cost,m.shelf_life_days,
+    (select max(id) from movements where product_id=s.product_id) journal,
+    (select jsonb_agg(l order by l.id) from stock_lots l where l.product_id=s.product_id and l.qty_left>0) lots
+    from stock s join materials m on m.id=s.product_id where s.product_id=any($1) order by s.product_id`,
+    [lines.map(l=>l.productId)]);
+  return fingerprint({rows,recipes,stock,lines});
+}
+
 /** Предпросмотр: что именно уйдёт со склада, из каких партий и во сколько это оценивается. */
 export async function deliveryWriteoffPreview(
   rawDate: string,
@@ -260,18 +290,17 @@ export async function deliveryWriteoffPreview(
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
   if (!config.pilot) await ensureDeliveryDocNumbers(date);
-  const client = await pool.connect();
-  try {
+  return tx(async client=>{
+    await client.query('set transaction isolation level repeatable read read only');
     const records = await loadRecords(client, date);
     const { orders, need } = await buildNeeds(client, date, storeId);
     const lines = await productLines(client, need, date);
     const totalCost = round2(lines.reduce((s, l) => s + l.cost, 0));
     const shortages = lines.filter((l) => !l.enough).length;
     const blocked = isBlocked(records, storeId);
-    return { date, storeId, orders, lines, totalCost, records, blocked, shortages, canPost: !blocked && lines.length > 0 && shortages === 0 };
-  } finally {
-    client.release();
-  }
+    const version = config.pilot ? await writeoffVersion(client,date,storeId,lines) : undefined;
+    return { date, storeId, orders, lines, totalCost, records, blocked, shortages, version, canPost: !blocked && lines.length > 0 && shortages === 0 };
+  });
 }
 
 /** Статус списаний на дату — для бейджа в архиве, без расчёта рецептов. */
@@ -295,7 +324,8 @@ export async function postDeliveryWriteoff(
   actor: Actor,
   note = '',
   runTx: typeof tx = tx,
-  commandKey?: string
+  commandKey?: string,
+  expectedVersion?: string
 ): Promise<WriteoffResult> {
   const date = dateParam(rawDate);
   const storeId = storeParam(rawStoreId);
@@ -307,7 +337,7 @@ export async function postDeliveryWriteoff(
   }
 
   return runTx(async (client) => {
-    const request = { date, storeId, note, actor: actor?.id ?? null };
+    const request = { date, storeId, note, expectedVersion, actor: actor?.id ?? null };
     if (key) {
       await client.query('select pg_advisory_xact_lock(71002, hashtext($1))', [key]);
       const { rows: [previous] } = await client.query(
@@ -319,6 +349,7 @@ export async function postDeliveryWriteoff(
       }
     }
     await lockDeliveryDate(client, date);
+    if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
     // конкурентные нажатия: блокируем существующие записи даты
     await client.query('select 1 from store_delivery_writeoffs where delivery_date = $1::date for update', [date]);
     const records = await loadRecords(client, date);
@@ -329,7 +360,12 @@ export async function postDeliveryWriteoff(
     const { orders, need } = await buildNeeds(client, date, storeId);
     const productIds = [...need.keys()].sort((a, b) => a - b);
     await client.query('select 1 from stock where product_id = any($1::int[]) order by product_id for update', [productIds]);
+    if (config.pilot) {
+      await client.query('select id from stock_lots where product_id=any($1) order by id for update',[productIds]);
+    }
     const lines = await productLines(client, need, date);
+    if (config.pilot && expectedVersion!==undefined && expectedVersion!==await writeoffVersion(client,date,storeId,lines))
+      throw new ApiError(409,'Изменился заказ, состав или остатки. Повторите расчёт',{current:lines});
     if (!lines.length) throw new ApiError(400, 'В заказах нет позиций для списания');
     const mismatch = lines.find(l => l.uncovered);
     if (mismatch) throw new ApiError(409,

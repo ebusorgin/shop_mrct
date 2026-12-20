@@ -1,4 +1,6 @@
 import { accountingAccess } from '../services/accounting-guards';
+import { config } from '../config';
+import { recipeSnapshot } from '../services/order-version';
 import { Router } from 'express';
 import { pool, tx } from '../db';
 import { ApiError, wrap } from '../http';
@@ -22,6 +24,7 @@ recipesRouter.get(
               u.code as "unitCode", p.unit_id as "unitId",
               p.portion_qty::float8 as "portionQty",
               p.labor_hours::float8 as "laborHours",
+              p.shelf_life_days as "shelfLifeDays",
               p.catalog_id as "catalogId", p.description, p.created_at as "createdAt"
          from products p
          left join units u on u.id = p.unit_id
@@ -153,6 +156,7 @@ recipesRouter.get(
         unitId: r.unitId == null ? null : Number(r.unitId),
         portionQty: Number(r.portionQty ?? 0),
         laborHours: r.laborHours == null ? null : Number(r.laborHours),
+        shelfLifeDays: r.shelfLifeDays == null ? null : Number(r.shelfLifeDays),
         catalogId: r.catalogId == null ? null : Number(r.catalogId),
         description: String(r.description ?? ''),
         createdAt: r.createdAt,
@@ -238,6 +242,7 @@ recipesRouter.put(
       throw new ApiError(400, 'Некорректный каталог');
     }
     const portionQty = body.portionQty == null || body.portionQty === '' ? 0 : toNum(body.portionQty);
+    if (config.pilot && !(portionQty>0)) throw new ApiError(400,'Укажите положительный выход');
     if (!(portionQty >= 0)) throw new ApiError(400, 'Выход не может быть отрицательным');
     const unitRaw = body.unitId;
     const unitId = unitRaw == null || unitRaw === '' ? null : Number(unitRaw);
@@ -249,15 +254,37 @@ recipesRouter.put(
       if (!rows.length) throw new ApiError(400, 'Единица рецептуры не найдена');
     }
     let laborHours: number | null;
-    if (body.laborHours === undefined) {
-      // Старый клиент не присылает поле — не стираем уже заполненные часы.
-      const { rows } = await pool.query('select labor_hours::float8 as hours from products where id = $1', [id]);
-      laborHours = rows[0]?.hours == null ? null : Number(rows[0].hours);
+    let shelfLifeDays: number | null;
+    if (body.laborHours === undefined || body.shelfLifeDays === undefined) {
+      // Старый клиент не присылает поле — не стираем уже заполненные значения.
+      const { rows } = await pool.query(
+        'select labor_hours::float8 as hours, shelf_life_days from products where id = $1', [id]
+      );
+      laborHours = body.laborHours === undefined
+        ? (rows[0]?.hours == null ? null : Number(rows[0].hours))
+        : (body.laborHours == null || body.laborHours === '' ? null : toNum(body.laborHours));
+      shelfLifeDays = body.shelfLifeDays === undefined
+        ? (rows[0]?.shelf_life_days == null ? null : Number(rows[0].shelf_life_days))
+        : null;
     } else {
+      laborHours = null;
+      shelfLifeDays = null;
+    }
+    if (body.laborHours !== undefined) {
       laborHours = body.laborHours == null || body.laborHours === '' ? null : toNum(body.laborHours);
-      if (laborHours != null && (!(laborHours >= 0) || laborHours > 1000)) {
-        throw new ApiError(400, 'Человеко-часы: число от 0 до 1000 или пусто');
-      }
+    }
+    if (laborHours != null && (!(laborHours >= 0) || laborHours > 1000)) {
+      throw new ApiError(400, 'Человеко-часы: число от 0 до 1000 или пусто');
+    }
+    if (body.shelfLifeDays !== undefined) {
+      const raw = body.shelfLifeDays;
+      if (raw == null || raw === '') shelfLifeDays = null;
+      else if (typeof raw !== 'number' && typeof raw !== 'string') {
+        throw new ApiError(400, 'Срок годности: целое число дней от 1 до 3650 или пусто');
+      } else shelfLifeDays = toNum(raw);
+    }
+    if (shelfLifeDays != null && (!Number.isInteger(shelfLifeDays) || shelfLifeDays < 1 || shelfLifeDays > 3650)) {
+      throw new ApiError(400, 'Срок годности: целое число дней от 1 до 3650 или пусто');
     }
 
     const rawNodes = Array.isArray(body.nodes) ? body.nodes : [];
@@ -283,6 +310,7 @@ recipesRouter.put(
       const qty = toNum(n.qty);
       if (!(qty > 0)) throw new ApiError(400, 'Количество компонента должно быть больше 0');
       const lossPct = n.lossPct == null || n.lossPct === '' ? 0 : toNum(n.lossPct);
+      if (config.pilot && lossPct>=100) throw new ApiError(400,'Потери должны быть меньше 100%');
       if (!(lossPct >= 0 && lossPct <= 100)) throw new ApiError(400, 'Потери должны быть от 0 до 100 %');
       nodes.push({ materialId, subProductId, qty, lossPct });
     }
@@ -309,6 +337,7 @@ recipesRouter.put(
       if (!(price >= 0) || !(costPrice >= 0)) {
         throw new ApiError(400, 'Цена и себестоимость не могут быть отрицательными');
       }
+      if (config.pilot && s.isActive!==false && !s.archived && !(qtyBase>0)) throw new ApiError(400,'У активной фасовки должен быть вес');
       if (!(qtyBase >= 0)) throw new ApiError(400, 'Размер фасовки не может быть отрицательным');
       const packageIds = Array.isArray(s.packageIds) ? s.packageIds.map((v) => Number(v)) : [];
       if (packageIds.some((v) => !Number.isInteger(v) || v <= 0)) {
@@ -345,12 +374,13 @@ recipesRouter.put(
     }
 
     await tx(async (client) => {
+      if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
       const upd = await client.query(
         `update products
             set name = $2, name_en = $3, name_sr = $4, catalog_id = $5, description = $6,
-                portion_qty = $7, unit_id = $8, labor_hours = $9
+                portion_qty = $7, unit_id = $8, labor_hours = $9, shelf_life_days = $10
           where id = $1`,
-        [id, name, nameEn, nameSr, catalogId, description, portionQty, unitId, laborHours]
+        [id, name, nameEn, nameSr, catalogId, description, portionQty, unitId, laborHours, shelfLifeDays]
       );
       if (!upd.rowCount) throw new ApiError(404, 'Рецептура не найдена');
 
@@ -363,6 +393,7 @@ recipesRouter.put(
         );
       }
 
+      if (config.pilot && nodes.length) await recipeSnapshot(client,id,0);
       const { rows: existingRows } = await client.query(
         'select id,price,cost_price from product_skus where product_id = $1 order by id for update',
         [id]

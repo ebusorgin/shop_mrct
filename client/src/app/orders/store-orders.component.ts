@@ -60,6 +60,16 @@ export class StoreOrdersComponent implements OnInit {
   /** Окно приёма и сохранённый заказ на ближайшую доставку. */
   orderInfo = signal<StoreOrderWindow | null>(null);
   savedOrder = signal<StoreOrder | null>(null);
+  conflict = signal<StoreOrder | null>(null);
+  // Каталог и сам заказ приходят двумя запросами. Если позиция отсутствует
+  // только в каталоге, её тоже нужно показать и вернуть серверу при сохранении.
+  unavailable = computed(() => {
+    const order = this.savedOrder();
+    if (!order?.orderVersion) return [];
+    const visible = new Set(this.items().map(item=>item.id));
+    return order.items.filter(i => i.unavailable || !visible.has(i.packagingId));
+  });
+  retained = computed(() => this.unavailable().filter(i => this.qtyOf(i.packagingId)>0));
   saving = signal(false);
   saveErr = signal('');
   /** Тикающие «сейчас» — для живого таймера; минута точности достаточно. */
@@ -143,15 +153,17 @@ export class StoreOrdersComponent implements OnInit {
     return this.items().filter((p) => (qty[p.id] ?? 0) > 0);
   });
 
-  selectedCount = computed(() => this.selected().length);
-  totalPackages = computed(() => this.selected().reduce((sum, p) => sum + (this.qty()[p.id] ?? 0), 0));
+  selectedCount = computed(() => this.selected().length + this.retained().length);
+  hasSavableItems = computed(() => this.selectedCount()>0 || this.unavailable().length>0);
+  totalPackages = computed(() => this.selected().reduce((sum, p) => sum + (this.qty()[p.id] ?? 0), 0)
+    + this.retained().reduce((sum,i)=>sum+i.qty,0));
 
   /** Общий вес заказа в граммах: сумма веса упаковок (объём и штучный товар в вес не входят). */
   totalWeight = computed(() => {
     const qty = this.qty();
     return this.selected().reduce(
       (sum, p) => (p.unitCode === 'г' ? sum + (qty[p.id] ?? 0) * p.qtyBase : sum),
-      0
+      this.retained().reduce((sum,i)=>sum+(i.unitCode==='г' ? (i.qtyBase ?? 0)*i.qty : 0),0)
     );
   });
 
@@ -176,7 +188,7 @@ export class StoreOrdersComponent implements OnInit {
   /** Приём ещё открыт: до срока заказ можно менять и сохранять. */
   windowOpen = computed(() => {
     const info = this.orderDeadline();
-    return !!info && info.deadline.getTime() > this.now();
+    return !!info && info.deadline.getTime() > this.now() && !this.savedOrder()?.confirmed;
   });
 
   /** Состав или комментарий отличаются от сохранённого заказа. */
@@ -232,22 +244,24 @@ export class StoreOrdersComponent implements OnInit {
     this.destroyRef.onDestroy(() => clearInterval(timer));
   }
 
-  load(): void {
+  load(keepComment=false): void {
     if (this.loading()) return;
+    const draftComment = keepComment ? this.comment() : null;
     this.loading.set(true);
     this.err.set('');
     this.saveErr.set('');
-    forkJoin({ catalog: this.api.storeOrderCatalog$(), window: this.api.storeCurrentOrder$(this.requestedDate) })
+    forkJoin({ catalog: this.api.storeOrderCatalog$(), window: this.api.storeCurrentOrder$(this.conflict()?.deliveryDate ?? this.requestedDate) })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ catalog, window }) => {
-          this.items.set(catalog);
+          this.conflict.set(null);
+          this.items.set(catalog.filter(p=>!window.order?.items.some(i=>i.packagingId===p.id && i.unavailable)));
           this.orderInfo.set(window);
           this.savedOrder.set(window.order);
           const qty: Record<number, number> = {};
           for (const item of window.order?.items ?? []) qty[item.packagingId] = item.qty;
           this.qty.set(qty);
-          this.comment.set(window.order?.comment ?? '');
+          this.comment.set(draftComment ?? window.order?.comment ?? '');
           this.loading.set(false);
         },
         error: (e) => {
@@ -313,28 +327,37 @@ export class StoreOrdersComponent implements OnInit {
 
   clearOrder(): void {
     if (!this.windowOpen()) return;
-    this.qty.set({});
+    this.qty.set(Object.fromEntries(this.retained().map(i=>[i.packagingId,i.qty])));
     this.comment.set('');
     this.msg.set('Черновик очищен — сохранённый заказ не изменился.');
+  }
+
+  toggleUnavailable(packagingId:number, qty:number):void {
+    this.setQty(packagingId,this.qtyOf(packagingId) ? 0 : qty);
   }
 
   /** Сохранить заказ на ближайшую доставку; до срока приёма можно сохранять многократно. */
   saveOrder(): void {
     const deadline = this.orderDeadline();
-    if (!deadline || !this.windowOpen() || !this.selectedCount() || this.saving()) return;
+    if (!deadline || !this.windowOpen() || !this.hasSavableItems() || this.saving() || this.conflict()) return;
     const wasSaved = !!this.savedOrder();
     this.saving.set(true);
     this.saveErr.set('');
     this.msg.set('');
     const items = this.selected().map((p) => ({ packagingId: p.id, qty: this.qtyOf(p.id) }));
+    for (const {packagingId,qty} of this.retained()) items.push({packagingId,qty});
+    const removedUnavailable = this.unavailable().filter(i=>!this.qtyOf(i.packagingId)).map(i=>i.packagingId);
     this.api
-      .saveStoreOrder$({ deliveryDate: deadline.date, comment: this.comment().trim(), items })
+      .saveStoreOrder$({ deliveryDate: deadline.date, comment: this.comment().trim(), items,
+        orderVersion:this.savedOrder()?.orderVersion, removedUnavailable })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (info) => {
           this.saving.set(false);
           this.orderInfo.set(info);
           this.savedOrder.set(info.order);
+          this.items.update(catalog=>catalog.filter(p=>!info.order?.items.some(i=>i.packagingId===p.id && i.unavailable)));
+          this.qty.set(Object.fromEntries((info.order?.items ?? []).map(i=>[i.packagingId,i.qty])));
           this.msg.set(
             wasSaved
               ? `Изменения сохранены · доставка ${this.deliveryLabel()}`
@@ -343,6 +366,7 @@ export class StoreOrdersComponent implements OnInit {
         },
         error: (e) => {
           this.saving.set(false);
+          if (e.status===409) this.conflict.set(e.error?.details?.current ?? null);
           this.saveErr.set(`Не удалось сохранить заказ: ${httpErr(e)}`);
         },
       });

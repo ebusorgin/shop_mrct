@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { pool } from '../db';
+import { config } from '../config';
 import { wrap } from '../http';
 import { nearExpiryRows, expiryTotals } from '../services/stock-expiry';
+import { finishedExpiry } from '../services/finished-stock';
 
 export const dashboardRouter = Router();
 
@@ -10,7 +12,7 @@ dashboardRouter.get(
   wrap(async (req, res) => {
     // полные списки (страница «Сроки годности») просят больше строк; панель по умолчанию компактна
     const expiryLimit = Math.min(500, Number(req.query.expiryLimit) || 30);
-    const [stock, today, low, recentWriteoffs, waybills, nearExpiry, expiry] = await Promise.all([
+    const [stock, today, low, recentWriteoffs, waybills, nearExpiry, expiry, finished] = await Promise.all([
       pool.query(`
         select count(*) filter (where s.qty > 0)::int as "productsInStock",
                coalesce(sum(s.qty * s.avg_cost), 0)::float8 as "stockValue"
@@ -46,6 +48,7 @@ dashboardRouter.get(
          where w.doc_date >= date_trunc('month',now() at time zone 'Europe/Belgrade')
            and w.doc_date <= (now() at time zone 'Europe/Belgrade')::date and w.status <> 'reversed'`),
       nearExpiryRows(expiryLimit), expiryTotals(),
+      config.pilot ? finishedExpiry(expiryLimit) : Promise.resolve(null),
     ]);
     res.json({
       stock: stock.rows[0],
@@ -54,6 +57,7 @@ dashboardRouter.get(
       recentBatches: recentWriteoffs.rows,
       monthWaybills: waybills.rows[0],
       nearExpiry, expiry,
+      ...(finished ? { finishedExpiry: finished.totals, finishedNearExpiry: finished.rows } : {}),
     });
   })
 );

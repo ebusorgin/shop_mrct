@@ -13,9 +13,12 @@ export async function lockDeliveryDate(c: PoolClient, date: string) {
 export async function orderLockReason(c: PoolClient, date: string, storeId: number): Promise<string | null> {
   if (!config.pilot) return null;
   const { rows: [row] } = await c.query(`
-    select exists(select 1 from order_documents where delivery_date=$1 and store_id=$2) as issued,
+    select exists(select 1 from pilot_order_versions v join store_orders o on o.id=v.order_id
+                   where v.confirmed and o.delivery_date=$1 and o.store_id=$2) as production,
+           exists(select 1 from order_documents where delivery_date=$1 and store_id=$2) as issued,
            exists(select 1 from store_delivery_writeoffs where delivery_date=$1
                   and (store_id is null or store_id=$2)) as posted`, [date, storeId]);
+  if (row.production) return 'Заказ подтверждён для производства. Сверьте расхождения отдельно';
   if (row.posted) return 'По заказу уже проведено списание. Изменение заказа заблокировано';
   if (row.issued) return 'Документ уже выписан. Исправьте документ с указанием причины';
   return null;

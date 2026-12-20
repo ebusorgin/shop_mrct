@@ -2,8 +2,10 @@ import { ChangeDetectionStrategy, Component, HostListener, OnInit, computed, inj
 import { RouterLink } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { ApiService } from '../core/api.service';
-import { DeliveryWriteoffPreview, DeliveryWriteoffResult } from '../core/models';
-import { fmtQty, httpErr } from '../core/format';
+import { DeliveryWriteoffLine, DeliveryWriteoffPreview, DeliveryWriteoffResult } from '../core/models';
+import { isPilot } from '../core/environment';
+import { lotBlockLabels } from '../core/lot-labels';
+import { fmtCost, fmtQty, httpErr } from '../core/format';
 
 /** Деньги в отчётах и на складе — RSD, как в Otpremnica. */
 function rsd(value: number): string {
@@ -17,9 +19,48 @@ function when(iso: string): string {
     : `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+function selection(line: DeliveryWriteoffLine): string {
+  return line.takes.map(t => [
+    t.lotId == null ? 'Без партии' : '№' + t.lotId,
+    fmtQty(t.qty, line.unitCode), fmtCost(t.unitCost, line.unitCode), t.expiresOn,
+  ].filter(Boolean).join(' · ')).join(', ') || 'нет отбора';
+}
+
+function writeoffChanges(previous: DeliveryWriteoffLine[], current: DeliveryWriteoffLine[]): string[] {
+  const before = new Map(previous.map(l => [l.productId, l]));
+  const after = new Map(current.map(l => [l.productId, l]));
+  const changes: string[] = [];
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const a = before.get(id);
+    const b = after.get(id);
+    if (!a || !b) {
+      const line = (a ?? b)!;
+      changes.push(`${line.name} · ${a ? 'исключено' : 'добавлено'} ${fmtQty(line.qty, line.unitCode)}`);
+      continue;
+    }
+    const fields: string[] = [];
+    for (const [key, label] of [['qty', 'нужно'], ['stockQty', 'на складе'], ['available', 'доступно']] as const) {
+      if (a[key] !== b[key]) fields.push(`${label} ${fmtQty(a[key], a.unitCode)} → ${fmtQty(b[key], b.unitCode)}`);
+    }
+    for (const key of new Set([...Object.keys(a.blocked), ...Object.keys(b.blocked)])) {
+      const oldQty = a.blocked[key] ?? 0;
+      const newQty = b.blocked[key] ?? 0;
+      if (oldQty !== newQty) fields.push(`${lotBlockLabels[key] ?? key} ${fmtQty(oldQty, a.unitCode)} → ${fmtQty(newQty, b.unitCode)}`);
+    }
+    if (a.enough !== b.enough || a.cost !== b.cost) {
+      fields.push(`сумма ${a.enough ? rsd(a.cost) : '—'} → ${b.enough ? rsd(b.cost) : '—'}`);
+    }
+    const oldLots = selection(a);
+    const newLots = selection(b);
+    if (oldLots !== newLots) fields.push(`отбор ${oldLots} → ${newLots}`);
+    if (fields.length) changes.push(`${b.name} · ${fields.join(' · ')}`);
+  }
+  return changes;
+}
+
 /**
  * Окно ручного списания склада по доставке.
- * Считает сырьё по техкартам заказов, показывает остатки и среднюю себестоимость,
+ * Считает сырьё по техкартам заказов, показывает остатки и себестоимость партий,
  * проводит движения writeoff только после подтверждения.
  * Один магазин (storeId) или все магазины даты (storeId = null).
  */
@@ -39,12 +80,26 @@ function when(iso: string): string {
           <button type="button" class="wo-x" (click)="close()" aria-label="Закрыть">✕</button>
         </header>
 
+        @if (!loading() && !result() && changes(); as diff) {
+          <div class="wo-note bad" role="status">
+            <b>{{ err() ? 'Расчёт устарел' : 'Сверьте обновлённый расчёт перед списанием' }}</b>
+            @for (row of diff; track $index) {
+              <div>{{ row }}</div>
+            } @empty {
+              <div>Версия данных изменилась. Потребность, отбор и суммы совпадают.</div>
+            }
+          </div>
+        }
         @if (loading()) {
           <p class="wo-state" role="status">Считаю сырьё по техкартам…</p>
         } @else if (err()) {
           <div class="wo-err" role="alert">{{ err() }}</div>
           <footer class="wo-foot">
-            <button type="button" class="btn" (click)="load()">Повторить</button>
+            @if (production()) {
+              <a class="btn" routerLink="/production" [queryParams]="{date:date()}">Выпуск и отгрузка</a>
+            } @else {
+              <button type="button" class="btn" (click)="load()">{{ stale() ? 'Пересчитать' : 'Повторить' }}</button>
+            }
             <button type="button" class="btn" (click)="close()">Закрыть</button>
           </footer>
         } @else {
@@ -82,11 +137,19 @@ function when(iso: string): string {
 
             <div class="wo-grid">
               <div class="wo-grid-head">
-                <span>Сырьё</span><span>Нужно</span><span>На складе</span><span class="r">Сумма</span>
+                <span>Сырьё</span><span>Нужно</span><span>Доступно</span><span class="r">Сумма</span>
               </div>
               @for (l of p.lines; track l.productId) {
                 <div class="wo-row" [class.short]="!l.enough">
                   <span class="wo-name">{{ l.name }}
+                    @for (take of l.takes; track take.lotId) {
+                      @if (take.lotId) {
+                        <br><small>№{{ take.lotId }} · {{ fmtQty(take.qty,l.unitCode) }} {{ take.expiresOn ? 'до ' + take.expiresOn : '' }}</small>
+                      }
+                    }
+                    @for (b of l.blocked | keyvalue; track b.key) {
+                      <br><small>{{ labels[b.key] }} · {{ fmtQty(b.value,l.unitCode) }}</small>
+                    }
                     @if (l.uncovered) {
                       <br><a routerLink="/stock" [queryParams]="{tab:'items', reconcile:l.productId}" (click)="close()">
                         Сверить расхождение {{ fmtQty(l.uncovered, l.unitCode) }}
@@ -94,7 +157,7 @@ function when(iso: string): string {
                     }
                   </span>
                   <span>{{ fmtQty(l.qty, l.unitCode) }}</span>
-                  <span>{{ fmtQty(l.stockQty, l.unitCode) }}</span>
+                  <span>{{ fmtQty(l.available, l.unitCode) }}<br><small>из {{ fmtQty(l.stockQty, l.unitCode) }}</small></span>
                   <span class="r">{{ l.enough ? rsd(l.cost) : '—' }}</span>
                 </div>
               }
@@ -112,15 +175,13 @@ function when(iso: string): string {
               </p>
             } @else {
               <p class="wo-note">
-                Будут созданы движения «расход» по средней себестоимости. Это ручная операция: автоматически ничего не списывается.
+                При подтверждении склад спишет сырьё по себестоимости выбранных партий. Доступность будет проверена ещё раз.
               </p>
             }
-            @if (err()) { <div class="wo-err" role="alert" style="margin-top:10px">{{ err() }}</div> }
-
             <footer class="wo-foot">
               <button type="button" class="btn" [disabled]="posting()" (click)="close()">Отмена</button>
               <button type="button" class="btn danger" [disabled]="!p.canPost || posting()" (click)="post()">
-                {{ posting() ? 'Списываю…' : 'Списать со склада' }}
+                {{ posting() ? 'Списываю…' : stale() ? 'Подтвердить новый расчёт и списать' : 'Списать со склада' }}
               </button>
             </footer>
           }
@@ -155,6 +216,7 @@ function when(iso: string): string {
       .wo-total{display:flex;justify-content:space-between;gap:12px;padding:8px 2px 0;font-size:13px}
       .wo-note{font-size:12.5px;color:var(--muted);margin:10px 0 0;line-height:1.45}
       .wo-note.bad{color:#8a5a00;background:#fff7e2;border:1px solid #f0d9a6;border-radius:8px;padding:8px 10px}
+      div.wo-note.bad{margin-bottom:12px;display:grid;gap:6px;overflow-wrap:anywhere}
       .wo-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
       @media (max-width:640px){
         .wo-grid-head{display:none}
@@ -183,11 +245,15 @@ export class DeliveryWriteoffComponent implements OnInit {
   posting = signal(false);
   err = signal('');
   preview = signal<DeliveryWriteoffPreview | null>(null);
+  production = signal(false);
   result = signal<DeliveryWriteoffResult | null>(null);
+  readonly stale = signal<DeliveryWriteoffPreview | null>(null);
+  readonly changes = signal<string[] | null>(null);
 
   readonly rsd = rsd;
   readonly when = when;
   readonly fmtQty = fmtQty;
+  readonly labels = lotBlockLabels;
 
   dateLabel = computed(() => {
     const parts = this.date().split('-');
@@ -211,10 +277,18 @@ export class DeliveryWriteoffComponent implements OnInit {
       .deliveryWriteoffPreview$(this.date(), this.storeId())
       .subscribe({
         next: (p) => {
+          if (isPilot && !p.version) {
+            this.err.set('Расчёт получен без версии. Обновите расчёт перед списанием.');
+            this.loading.set(false);
+            return;
+          }
+          const stale = this.stale();
+          if (stale) this.changes.set(writeoffChanges(stale.lines, p.lines));
           this.preview.set(p);
           this.loading.set(false);
         },
         error: (e) => {
+          this.production.set(e.error?.details?.production === true);
           this.err.set(httpErr(e));
           this.loading.set(false);
         },
@@ -223,10 +297,10 @@ export class DeliveryWriteoffComponent implements OnInit {
 
   post(): void {
     const p = this.preview();
-    if (!p || !p.canPost || this.posting()) return;
+    if (!p || !p.canPost || this.posting() || this.loading() || this.err() || this.result()) return;
     this.posting.set(true);
     this.err.set('');
-    this.api.deliveryWriteoff$(this.date(), this.storeId(), this.commandKey).subscribe({
+    this.api.deliveryWriteoff$(p.date, p.storeId, this.commandKey, p.version).subscribe({
       next: (r) => {
         this.posting.set(false);
         this.result.set(r);
@@ -234,6 +308,12 @@ export class DeliveryWriteoffComponent implements OnInit {
       },
       error: (e) => {
         this.posting.set(false);
+        this.production.set(e.error?.details?.production === true);
+        if (e.status === 409) {
+          this.stale.set(p);
+          const current = e.error?.details?.current;
+          this.changes.set(Array.isArray(current) ? writeoffChanges(p.lines, current) : null);
+        }
         this.err.set(httpErr(e));
       },
     });

@@ -11,9 +11,10 @@ import { currencySymbol } from '../core/currency';
 import { AuthService } from '../core/auth.service';
 import { isPilot } from '../core/environment';
 
-interface DraftItem {
-  supplierBatch?: string;
-  expiresOn?: string;
+import type { LotEntry } from '../core/models';
+import { ReceiptPartsComponent } from '../shared/receipt-parts.component';
+
+interface DraftItem extends LotEntry {
   productId: number | null;
   qty: number | null;
   unitId: number | null;
@@ -29,7 +30,7 @@ interface CategoryOption {
 }
 
 /** Решение по одной распознанной строке: привязать к позиции или создать новую. */
-interface ImpDraft {
+interface ImpDraft extends LotEntry {
   rawName: string;
   qty: number | null;         // уже в базовых единицах (г/мл/шт), после граммовки — пересчитано
   unitId: number | null;      // складская единица товара для существующей позиции
@@ -100,7 +101,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
 @Component({
   selector: 'app-waybills',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, ReceiptPartsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [
     `.vat-note{color:#b45309;font-weight:600}
@@ -691,10 +692,13 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             @for (i of d.items ?? []; track i.id) {
               <tr>
                 <td>{{ i.productName }}
+                  @if (pilot && i.needsReview) { <small class="badge amber">Нужна сверка единиц</small> }
                   @for (lot of i.lots; track lot.id) {
                     <div><small>Партия №{{ lot.id }} {{ lot.supplierBatch }}
-                      · {{ lot.expiresOn ? 'годен до ' + lot.expiresOn : 'срок неизвестен' }}</small></div>
-                    <div><small>Принято {{ i.stockQty }} {{ unitCodeOf(i.stockUnitId ?? null) }}
+                      · {{ lot.expiresOn ? 'годен до ' + lot.expiresOn : lot.expirySource === 'indefinite' ? 'бессрочно' : 'срок неизвестен' }}
+                      {{ lot.held ? ' · карантин' : '' }}</small></div>
+                    <div><small>{{ lot.receivedOn }} · принято {{ lot.qty }} {{ unitCodeOf(i.stockUnitId ?? null) }}
+                      по {{ fmtCost(lot.unitCost, unitCodeOf(i.stockUnitId ?? null)) }}
                       · {{ lot.status === 'reversed' ? 'сторно' : 'остаток ' + lot.qtyLeft }}</small></div>
                   }
                 </td>
@@ -747,10 +751,7 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
             <button class="btn sm danger m-del" (click)="removeItem($index)">✕</button>
           </div>
           @if (pilot) {
-            <div class="meta-grid">
-              <label class="f">Партия поставщика<input [(ngModel)]="it.supplierBatch" maxlength="80" placeholder="Если указана" /></label>
-              <label class="f">Годен до<input type="date" [(ngModel)]="it.expiresOn" /></label>
-            </div>
+            <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" />
             <hr class="hr" />
           }
         }
@@ -1079,6 +1080,9 @@ type WaybillsPanel = 'jobs' | 'journal' | 'new' | 'smart';
               </div>
 
               <div class="rc-match">
+                @if (pilot) {
+                  <app-receipt-parts [entry]="it" [unit]="unitCodeOf(it.unitId) || 'ед.'" (changed)="onDraftChange()" />
+                }
                 <div class="rc-match-top">
                   <span class="rc-label">Позиция склада</span>
                   <div class="rc-seg">
@@ -2836,6 +2840,8 @@ export class WaybillsComponent implements OnInit {
         const countAs = i.countAs ?? (i.qtyForecast ? 'contents' : null);
         return {
           rawName: i.rawName,
+          ...(this.pilot ? { parts:i.parts, supplierBatch:i.supplierBatch, receivedOn:i.receivedOn,
+            expiresOn:i.expiresOn, noExpiry:i.noExpiry, held:i.held } : {}),
           supplierCode: i.supplierCode ?? null,
           qty: i.qty,
           unitId: i.unitId,

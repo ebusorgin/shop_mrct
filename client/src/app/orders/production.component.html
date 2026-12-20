@@ -1,0 +1,234 @@
+<div class="bar">
+  <h1 class="page-title">Выпуск и отгрузка</h1>
+  <a routerLink="/orders" [queryParams]="{date}">К заказам</a>
+</div>
+<details>
+  <summary>Приёмка магазинами · все точки</summary>
+  <app-store-receipts />
+</details>
+<details>
+  <summary>Потери, карантин и пересчёт · все точки</summary>
+  <app-store-losses />
+</details>
+<fieldset [disabled]="busy()">
+  <div class="panel bar">
+    <label class="f">Дата доставки<input type="date" [(ngModel)]="date" (change)="load()"></label>
+    <label class="f grow">Заказ
+      <select [(ngModel)]="choice" (change)="select()">
+        @for (o of choices(); track o.id) {
+          <option [ngValue]="o.id">№{{ o.id }} · {{ o.name }} · {{ o.confirmed?'производство':o.issued||o.posted?'закрыт':'открыт' }}</option>
+        }
+      </select>
+    </label>
+    <button class="btn" (click)="load()">Обновить</button>
+  </div>
+  @if (busy()) { <p role="status" class="muted">Обработка…</p> }
+  @if (info()) { <p role="status" class="status">{{ info() }}</p> }
+  @if (error()) { <p role="alert" class="err">{{ error() }}</p> }
+  @if (plan(); as p) {
+    <section class="panel">
+      <div class="bar">
+        <h2>{{ p.storeName }} · заказ №{{ p.id }}</h2>
+        @if (p.confirmed) { <span class="badge green">Подтверждён · версия {{ p.revision }}</span> }
+      </div>
+      @for (l of p.lines; track l.packagingId) {
+        <div class="line" [class.sel]="l===line">
+          <div class="grow">
+            <b>{{ l.name }} · {{ fmt(l.qtyBase,l.unitCode) }}</b>
+            <small>Цена {{ money(l.price) }} · {{ l.priceBasis==='portion'?'за упаковку':'за единицу продажи' }}
+              · версия строки {{ l.lineVersion }}</small>
+            @if (!l.recipe.packages.length) {
+              @if (!p.confirmed && !closed()) {
+                <label class="check"><input type="checkbox" [(ngModel)]="withoutPackaging[l.packagingId]">
+                  Комплект не задан. Подтверждаю отпуск без тары</label>
+              } @else if (p.confirmed) { <small>Отпуск без тары подтверждён</small> }
+            }
+          </div>
+          <div>Заказано <b>{{ l.packQty }}</b></div><div>Отгружено <b>{{ l.shipped }}</b></div>
+          <div>Осталось <b>{{ l.outstanding }}</b></div>
+          @if (p.confirmed && !closed()) {
+            <button class="btn sm" [disabled]="line===l" (click)="setLine(l)">{{ line===l?'Выбрано':'Выбрать' }}</button>
+          }
+        </div>
+      }
+      @if (!p.confirmed && !closed()) {
+        <p>Подтверждение закрепит цену, состав и комплект тары. Изменять заказ и списывать сырьё через прежнюю форму будет нельзя.</p>
+        <button class="btn primary" [disabled]="!readyToConfirm(p)" (click)="confirm(p)">Подтвердить для выпуска</button>
+      } @else if (closed()) {
+        <p>Заказ закрыт для выпуска. Неотгруженное количество остаётся в сводке.</p>
+        @if (p.confirmed) { <a routerLink="/orders/report" [queryParams]="{date:p.date,storeId:p.storeId}">Открыть накладную</a> }
+      }
+      @if (p.history.length) {
+        <details><summary>История заказа · {{ p.history.length }}</summary>
+          @for (v of p.history; track v.revision) {
+            <p><b>№{{ v.revision }} · {{ sources[v.source] }}</b> · {{ v.login }} · {{ v.createdAt | date:'dd.MM.yyyy HH:mm' }}</p>
+            @for (l of v.lines; track l.packagingId) {
+              <small>{{ l.name }} · {{ l.packQty }} уп. · {{ money(l.price) }} · исходная единица {{ l.sourceUnit }}
+                @if (l.rounding) { · округление {{ l.rounding | number:'1.0-4' }} уп. }
+              </small>
+            } @empty { <small>Заказ обнулён</small> }
+          }
+        </details>
+      }
+    </section>
+    @if (p.confirmed && !closed() && line; as selected) {
+      <section class="panel">
+        <h2>Фактический выпуск · {{ selected.name }}</h2>
+        @if (!prepId) {
+          <p class="muted">Осталось выпустить {{ selected.toProduce }} уп.
+            @if (selected.recipe.packages.length) { Выпуск с тарой доступен только за сегодня по времени Белграда. }
+          </p>
+        }
+        <div class="fields" (input)="preview.set(null)" (change)="preview.set(null)">
+          <label class="f">Что выпускаем
+            <select [(ngModel)]="prepId" (ngModelChange)="reset()">
+              <option [ngValue]="null">Готовая фасовка</option>
+              @for (c of preps(); track c.id) { <option [ngValue]="c.id">{{ c.name }} · {{ c.unit }}</option> }
+            </select>
+          </label>
+          <label class="f">План, {{ prepId?productUnit():'уп.' }}<input type="number" min="0" [(ngModel)]="planned"></label>
+          <label class="f">Выход, {{ prepId?productUnit():'уп.' }}<input type="number" min="0" [(ngModel)]="output"></label>
+          <label class="f">Отходы, {{ productUnit() }}<input type="number" min="0" step="any" [(ngModel)]="waste"></label>
+          <label class="f">Дата производства<input type="date" [ngModel]="producedOn" (ngModelChange)="onProducedOn($event)" [max]="today"
+            [readOnly]="!prepId && selected.recipe.packages.length>0"></label>
+          <label class="f">Годен до<input type="date" [(ngModel)]="expiresOn"></label>
+          @if (shelfLifeDays(); as days) { <small class="muted">Срок по рецепту: {{ days }} дн.</small> }
+        </div>
+        @for (c of preps(); track c.id) {
+          @if (c.id!==prepId) {
+            <label class="check"><input type="checkbox" [(ngModel)]="usePrep[c.id]" (ngModelChange)="preview.set(null)">
+              Использовать готовую заготовку «{{ c.name }}» со склада</label>
+          }
+        }
+        <p class="muted">План определяет норму сырья. Тара рассчитывается на фактический выход. Отходы входят в общий расход.</p>
+        @if (productionWarning(); as warning) { <p class="err" role="alert">{{ warning }}</p> }
+        <button class="btn" [disabled]="!planned || !output || !expiresOn || !producedOn || !!productionWarning()" (click)="calculate()">
+          {{ preview()?'Пересчитать расход':'Рассчитать расход' }}</button>
+        @if (preview(); as calc) {
+          @for (group of groups(calc); track group.name) {
+            <h3>{{ group.name }}</h3>
+            @for (r of group.rows; track r.id) {
+              <div class="line">
+                <div class="grow">
+                  <b>{{ r.name }}</b>
+                  <small>Норма {{ fmt(r.norm,r.unit) }} · доступно {{ fmt(r.available,r.unit) }}</small>
+                  @if (!edited) {
+                    @for (t of r.takes; track $index) { <small>Партия №{{ t.lotId ?? t.batchId }} · {{ fmt(t.qty,r.unit) }}</small> }
+                    @if (!r.enough) { <span class="badge amber">Проверьте остаток, срок и стоимость</span> }
+                  }
+                </div>
+                <label class="f qty">Расход, {{ r.unit }}
+                  <input type="number" min="0" step="any" [(ngModel)]="r.qty" (ngModelChange)="edited=true"></label>
+              </div>
+            }
+          }
+          <div class="bar">
+            @if (edited) { <b>Пересчитайте расход после изменений</b> }
+            @else if (calc.cost!=null && output) {
+              <b>Всего {{ money(calc.cost) }} · за единицу {{ money(calc.cost/output) }}</b>
+            } @else { <b>Стоимость неполная. Выпуск заблокирован.</b> }
+            <button class="btn primary" [disabled]="!calc.complete || edited" (click)="produce()">Провести выпуск</button>
+          </div>
+        }
+      </section>
+    }
+    @if (p.confirmed) {
+      <section class="panel">
+        <h2>Партии на складе</h2>
+        @for (b of p.batches; track b.id) {
+          <article>
+            <div class="bar">
+              <div class="grow">
+                <b>№{{ b.id }} · {{ batchName(b) }}</b>
+                <small>{{ b.producedOn }} · выпущено {{ b.qty }} {{ b.skuId?'уп.':b.unit }} · годен до {{ b.expiresOn }}</small>
+                <small>{{ b.location==='central'?'Центральный склад':b.location }} · затраты {{ money(b.cost) }} · отходы {{ b.waste }} {{ b.unit }}</small>
+              </div>
+              @if (b.expiresOn<=today) { <span class="badge amber">Срок истёк</span> }
+              @else if (b.skuId && b.producedOn>p.date) { <span class="badge amber">Выпуск позже доставки</span> }
+              @else if (b.skuId && b.expiresOn<=p.date) { <span class="badge amber">Истекает к доставке</span> }
+              @if (b.held) { <span class="badge amber">Карантин</span> }
+              <button class="btn sm" (click)="find('batchId',b.id)">Происхождение</button>
+            </div>
+            <div class="bar counts">
+              <span>На складе <b>{{ b.remaining }}</b></span><span>В резерве <b>{{ b.reserved }}</b></span>
+              <span>{{ b.skuId?'Доступно к доставке':'Доступно сегодня' }} <b>{{ b.available }}</b></span><span>В пути <b>{{ b.transit }}</b></span>
+            </div>
+            @if (b.skuId && line && b.skuId===line.packagingId && b.available && !closed() && line.unreserved>0) {
+              <div class="bar">
+                <label class="f qty">Резерв, уп.<input type="number" min="1" [max]="line.unreserved" [(ngModel)]="reserveQty[b.id]"></label>
+                <button class="btn" [disabled]="!reserveQty[b.id] || reserveQty[b.id]>b.available || reserveQty[b.id]>line.unreserved"
+                  (click)="save('allocate',{action:'reserve',batchId:b.id,qty:reserveQty[b.id]})">В резерв</button>
+              </div>
+            }
+            @if (auth.isAdmin() && b.orderId===p.id && b.remaining>0) {
+              <details><summary>Управление карантином</summary><div class="bar">
+                <label class="f grow">Основание<input [(ngModel)]="holdReason"></label>
+                <button class="btn" [disabled]="!holdReason.trim()" (click)="save('allocate',{action:b.held?'releaseHold':'hold',batchId:b.id,reason:holdReason})">
+                  {{ b.held?'Снять с карантина':'На карантин' }}</button>
+              </div></details>
+            }
+          </article>
+        } @empty { <p class="muted">Пока нет партий для этого заказа.</p> }
+      </section>
+      <section class="panel">
+        <h2>Комплектация и погрузка</h2>
+        @for (a of p.allocations; track a.id) {
+          <div class="line">
+            <div class="grow"><b>Партия №{{ a.batchId }} · {{ a.qty }} уп.</b>
+              <small>{{ movement[a.state] }} @if (a.docNo) { · накладная №{{ a.docNo }} }</small>
+            </div>
+            @if (a.state!=='transit') {
+              @if (!a.valid || a.held) { <span class="badge amber">Недоступна</span> }
+              @else if (a.state==='reserved') { <button class="btn" (click)="action('pick',a.id)">Собрать</button> }
+              @else if (a.state==='picked') { <button class="btn" (click)="action('load',a.id)">Погрузить</button> }
+              <button class="btn sm" (click)="action('release',a.id)">Снять резерв</button>
+            }
+          </div>
+        } @empty { <p class="muted">Для отгрузки сначала зарезервируйте упаковки.</p> }
+        @if (shippable()) {
+          <p>В накладную войдут только погруженные партии. После отправки состав будет закреплён.</p>
+          <button class="btn primary" (click)="save('ship',{version:p.cargoVersion})">Отправить и выписать накладную</button>
+        }
+      </section>
+    }
+  }
+  @if (trace(); as rows) {
+    <section class="panel" id="trace">
+      @if (series(); as s) {
+        <h2>Серия {{ s.series }} · {{ s.name }}</h2>
+        <p>{{ s.supplier }} @if (s.pib) { · PIB {{ s.pib }} } @else { · поиск по названию поставщика без PIB }</p>
+        <h3>Поступления · {{ s.lots.length }}</h3>
+        @for (l of s.lots; track l.id) {
+          <div>
+            <a routerLink="/stock" [queryParams]="{tab:'journal',lotId:l.id}">Партия №{{ l.id }}</a>
+            · {{ l.receivedOn }} · накладная {{ l.number }} · остаток {{ fmt(l.remaining,s.unit) }}
+            @if (l.expiresOn) { · годен до {{ l.expiresOn }} }
+            @if (l.held) { · карантин }
+          </div>
+        }
+        <h3>Выпуски и точки</h3>
+      } @else { <h2>Связанные партии</h2> }
+      @for (b of rows; track b.id) {
+        <article>
+          <b>{{ b.skuId?'Выпуск':'Заготовка' }} №{{ b.id }} · {{ b.name }} · {{ b.qty }} {{ b.skuId?'уп.':b.unit }} · {{ b.producedOn }} · годен до {{ b.expiresOn }}</b>
+          @for (i of b.inputs; track $index) {
+            <small>
+              @if (i.lotId) { <a routerLink="/stock" [queryParams]="{tab:'journal',lotId:i.lotId}">Сырьё №{{ i.lotId }} · {{ i.series || 'серия неизвестна' }}</a> }
+              @else if (i.prepId) { Заготовка №{{ i.prepId }} }
+              @else { Тара №{{ i.packageId }} }
+              · {{ i.name }} · {{ i.qty }} {{ i.unit }}
+              @if (i.receiptId) { · документ №{{ i.receiptId }} }
+              @if (i.receivedOn) { · приход {{ i.receivedOn }} }
+              @if (i.expiresOn) { · годен до {{ i.expiresOn }} }
+            </small>
+          }
+          @for (d of b.destinations; track $index) {
+            <p>Магазин №{{ d.storeId }} · {{ d.storeName }} · {{ d.date }} · {{ d.qty }} уп. · {{ movement[d.state] }}
+              @if (d.docNo) { <a routerLink="/orders/report" [queryParams]="{date:d.date,storeId:d.storeId}">Накладная №{{ d.docNo }}</a> }
+            </p>
+          }
+        </article>
+      } @empty { <p>Связанных выпусков нет.</p> }
+    </section>
+  }
+</fieldset>

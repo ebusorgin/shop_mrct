@@ -322,6 +322,7 @@ export async function salesMeasures(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<SalesMeasure[]> {
   const { rows } = await pool.query<RawRow>(
     `select o.id as "orderId",
@@ -340,6 +341,7 @@ export async function salesMeasures(options: {
        left join products tc on tc.id=i.product_id
        left join product_catalogs c on c.id=i.catalog_id
       where o.delivery_date between $1::date and $2::date
+        ${options.issuedOnly ? 'and i.issued' : ''}
         and ($3::int is null or o.store_id = $3)
         and ($4::int is null or i.catalog_id = $4)`,
     [options.from, options.to, options.storeId, options.catalogId]
@@ -393,10 +395,11 @@ export async function salesReport(options: {
   catalogId: number | null;
   /** true — посчитать ещё и итоги такого же предыдущего периода. */
   compare?: boolean;
+  issuedOnly?: boolean;
 }): Promise<SalesReport> {
   const { from, to, by, storeId, catalogId } = options;
 
-  const measures = await salesMeasures({ from, to, storeId, catalogId });
+  const measures = await salesMeasures(options);
 
   const groups = new Map<string, Acc>();
   const attention = new Map<number, SalesReportAttentionRow>();
@@ -540,7 +543,7 @@ export async function salesReport(options: {
   if (options.compare) {
     // Прошлый календарный месяц/год для целых периодов, иначе — такой же отрезок перед текущим.
     const prevRange = previousPeriod(from, to);
-    const prev = await salesReport({ ...prevRange, by: 'items', storeId, catalogId });
+    const prev = await salesReport({ ...prevRange, by: 'items', storeId, catalogId, issuedOnly: options.issuedOnly });
     previous = { ...prevRange, totals: prev.totals };
   }
 
@@ -613,6 +616,7 @@ async function productionFacts(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<ProductionFacts> {
   const { from, to, storeId, catalogId } = options;
   const { rows } = await pool.query<ProductionRow>(
@@ -636,8 +640,10 @@ async function productionFacts(options: {
          where not ps.archived and ($4::int is null or p.catalog_id = $4)
            and not exists (
              select 1
-               from store_order_items i join store_orders o on o.id = i.order_id
+               from store_orders o join ${accountingLines()}
               where i.packaging_id = ps.id
+                ${options.issuedOnly ? 'and i.issued' : ''}
+                and ($4::int is null or i.catalog_id = $4)
                 and o.delivery_date between $1::date and $2::date
                 and ($3::int is null or o.store_id = $3))) as "skusNoSales",
        (select count(*)::int
@@ -660,7 +666,8 @@ async function productionFacts(options: {
        (select count(distinct o.delivery_date)::int
           from store_orders o
          where o.delivery_date between $1::date and $2::date
-           and ($3::int is null or o.store_id = $3)) as "deliveryDays"`,
+           and ($3::int is null or o.store_id = $3)
+           ${options.issuedOnly ? 'and exists(select 1 from order_documents d where d.delivery_date=o.delivery_date and d.store_id=o.store_id)' : ''}) as "deliveryDays"`,
     [from, to, storeId, catalogId]
   );
   const row = rows[0];
@@ -687,6 +694,7 @@ export async function statisticsReport(options: {
   to: string;
   storeId: number | null;
   catalogId: number | null;
+  issuedOnly?: boolean;
 }): Promise<StatisticsReport> {
   const [months, stores, catalogs, items, production] = await Promise.all([
     salesReport({ ...options, by: 'months', compare: true }),

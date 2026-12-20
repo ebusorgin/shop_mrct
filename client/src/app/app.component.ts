@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, signal } from '@angular/core';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval, startWith, switchMap } from 'rxjs';
+import { interval } from 'rxjs';
 import { TranslatePipe, TranslateDirective } from '@ngx-translate/core';
 import { AuthService } from './core/auth.service';
 import { LangService, AppLang } from './core/lang.service';
@@ -156,12 +156,7 @@ export class AppComponent {
         }
       });
     // опрос уведомлений: колокольчик в меню обновляется без перезагрузки
-    interval(60000)
-      .pipe(startWith(0), switchMap(() => this.api.notifications$()), takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (r) => this.applyNotifications(r),
-        error: () => undefined,
-      });
+    interval(60000).pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.refreshUnread());
   }
 
   menu = signal(false);
@@ -218,7 +213,8 @@ export class AppComponent {
   ];
 
   private refreshUnread(): void {
-    if (!this.auth.user()) return;
+    const user=this.auth.user();
+    if (!user || user.storeId!=null) return;
     this.api.notifications$().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (r) => this.applyNotifications(r),
       error: () => undefined,

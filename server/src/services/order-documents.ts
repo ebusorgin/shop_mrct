@@ -7,13 +7,14 @@
  *
  * Склад и заказы не затрагиваются: это только фиксация вида документа.
  */
+import type { PoolClient } from 'pg';
 import { config } from '../config';
 import { lockDeliveryDate } from './accounting-guards';
 import { pool, tx } from '../db';
 import { ApiError } from '../http';
 import { auditTx, type Actor } from './audit';
 import { productionSettings } from './settings';
-import { ensureDeliveryDocNumbers } from './order-numbering';
+import { ensureDeliveryDocNumbers, numberShipmentTx } from './order-numbering';
 import { reportQuantity, type Dimension, type PriceBasis } from './order-report-units';
 
 export interface IssuedSupplier {
@@ -33,6 +34,7 @@ export interface IssuedBuyer {
 }
 
 export interface IssuedLine {
+  batches?: {batchId:number; qty:number; expiresOn:string}[];
   packagingId: number;
   nodeId: number;
   name: string;
@@ -105,7 +107,7 @@ interface Row {
 }
 
 /** Выписать документ, если его ещё нет. Возвращает true, когда документ создан впервые. */
-export async function issueOrderDocument(input: {
+type IssueInput = {
   deliveryDate: string;
   storeId: number;
   supplier: IssuedSupplier;
@@ -113,16 +115,30 @@ export async function issueOrderDocument(input: {
   actor?: Actor | null;
   /** Переопределение цен при восстановлении истории: skuId → {price, cost}. */
   overrides?: Record<number, { price: number; cost: number }>;
-}): Promise<boolean> {
-  return tx(async (client) => {
+};
+export async function issueOrderDocument(input:IssueInput):Promise<boolean> {
+  return tx(client=>issueOrderTx(client,input));
+}
+async function isProduction(client:PoolClient,date:string,store:number) {
+  return config.pilot && !!(await client.query(`select 1 from store_orders o join pilot_order_versions v on o.id=v.order_id
+    where o.delivery_date=$1 and o.store_id=$2 and v.confirmed`, [date,store])).rowCount;
+}
+export async function issueOrderTx(client:PoolClient,input:IssueInput,actual?:IssuedLine[]):Promise<boolean> {
     await lockDeliveryDate(client, input.deliveryDate);
+    if (!actual && await isProduction(client,input.deliveryDate,input.storeId)) return false;
     const exists = await client.query(
       'select 1 from order_documents where delivery_date = $1::date and store_id = $2',
       [input.deliveryDate, input.storeId]
     );
     if (exists.rows.length) return false;
 
+    // Для фактической отгрузки все строки уже закреплены при подтверждении заказа.
     const { rows } = await client.query<Row>(
+      actual ? `select o.id as order_id, o.doc_no, o.doc_year,
+                s.id as store_id, s.name as store_name, coalesce(s.address,'') as store_address,
+                coalesce(s.pib,'') as store_pib, coalesce(s.mbr,'') as store_mbr, coalesce(s.account_no,'') as store_account
+           from store_orders o join stores s on s.id=o.store_id
+          where o.delivery_date=$1::date and o.store_id=$2` :
       `select o.id as order_id, o.doc_no, o.doc_year,
               s.id as store_id, s.name as store_name, coalesce(s.address,'') as store_address,
               coalesce(s.pib,'') as store_pib, coalesce(s.mbr,'') as store_mbr, coalesce(s.account_no,'') as store_account,
@@ -147,6 +163,11 @@ export async function issueOrderDocument(input: {
     if (!rows.length) return false;
 
     const head = rows[0];
+    if (config.pilot) {
+      const number = await numberShipmentTx(client, input.deliveryDate, head.order_id);
+      head.doc_year = number.doc_year;
+      head.doc_no = number.doc_no;
+    }
     const buyer: IssuedBuyer = {
       name: head.store_name,
       address: head.store_address,
@@ -154,7 +175,7 @@ export async function issueOrderDocument(input: {
       mbr: head.store_mbr,
       account: head.store_account,
     };
-    const lines: IssuedLine[] = rows.map((r) => {
+    const lines: IssuedLine[] = actual ?? rows.map((r) => {
       const override = input.overrides?.[Number(r.packaging_id)];
       return {
         packagingId: Number(r.packaging_id),
@@ -206,7 +227,6 @@ export async function issueOrderDocument(input: {
       details: { storeId: input.storeId, lines: lines.length, net, gross: round2(net + vat) },
     });
     return true;
-  });
 }
 
 interface DocRow {
@@ -283,7 +303,7 @@ export async function issueDateDocuments(
     account: prod.accounts[0] ?? '',
   };
   // К моменту выписки приём заказов закрыт: фиксируем номера в порядке печати.
-  await ensureDeliveryDocNumbers(deliveryDate);
+  if (!config.pilot) await ensureDeliveryDocNumbers(deliveryDate);
   let created = 0;
   for (const storeId of await storesWithOrders(deliveryDate)) {
     const ok = await issueOrderDocument({ deliveryDate, storeId, supplier, vatRate: 20, actor, overrides });
@@ -315,6 +335,8 @@ export async function updateIssuedDocument(input: {
   if (!input.changes.length) throw new ApiError(400, 'Нет строк для правки');
   return tx(async (client) => {
     await lockDeliveryDate(client, input.deliveryDate);
+    if (await isProduction(client,input.deliveryDate,input.storeId))
+      throw new ApiError(409,'Документ закреплён за фактической отгрузкой');
     const { rows } = await client.query<{ id: number; lines: IssuedLine[]; vat_rate: number; doc_no: number | null; doc_year: number | null }>(
       `select id, lines, vat_rate::float8 as vat_rate, doc_no, doc_year
          from order_documents

@@ -14,6 +14,7 @@ import { config } from '../config';
 import { accountingAccess, assertOpenOrder } from '../services/accounting-guards';
 import type { PoolClient } from 'pg';
 import { ApiError, wrap } from '../http';
+import { recordOrderVersion, checkEditVersion, editVersionSql } from '../services/order-version';
 import { auditTx } from '../services/audit';
 import { orderArchive } from '../services/order-archive';
 import { orderReport, VAT_RATE, type ReportLine } from '../services/order-report';
@@ -40,7 +41,7 @@ if (config.pilot) {
     res.json((await pendingConflicts()).rows);
   }));
   ordersRouter.post('/history/conflicts/:id/keep', requireAdmin, wrap(async (req, res) => {
-    await keepOrder(String(req.params.id), String(req.body?.reason ?? ''), req.user);
+    await keepOrder(String(req.params.id), String(req.body?.reason ?? ''), req.user, req.body?.version);
     res.json({ ok: true });
   }));
 }
@@ -308,11 +309,16 @@ ordersRouter.put(
 
     await tx(async client => {
       await editableOrder(client, orderId);
-      const { rows: [item] } = await client.query(
+      const { rows: [item] } = await client.query(config.pilot ?
+        `select i.qty,${editVersionSql} as "orderVersion" from store_orders o
+           left join store_order_items i on i.order_id=o.id and i.packaging_id=$2
+          where o.id=$1 for update of o` :
         'select qty from store_order_items where order_id=$1 and packaging_id=$2 for update', [orderId, packagingId]);
-      if (!item) throw new ApiError(404, 'Позиции нет в этом заказе');
+      checkEditVersion(raw.orderVersion, item?.orderVersion, {qty:item?.qty ?? 0});
+      if (item?.qty == null) throw new ApiError(404, 'Позиции нет в этом заказе');
       if (Number(item.qty) === qty) return;
       await client.query('update store_order_items set qty=$3 where order_id=$1 and packaging_id=$2', [orderId, packagingId, qty]);
+      await recordOrderVersion(client,orderId,'office',req.user);
       await client.query('update store_orders set updated_at=now(), updated_by=$2 where id=$1', [orderId, req.user?.id ?? null]);
       await auditTx(client, req.user, { action: 'update', entity: 'store_order', entityId: orderId,
         title: 'Количество позиции отчёта-отгрузки', details: { packagingId, before: item.qty, after: qty } });
@@ -361,11 +367,12 @@ ordersRouter.post(
     const raw = (req.body ?? {}) as Record<string, unknown>;
     const key = req.get('Idempotency-Key');
     if (config.pilot && !key) throw new ApiError(400, 'Для списания нужен ключ операции. Обновите страницу');
+    if (config.pilot && !raw.version) throw new ApiError(409,'Сначала откройте актуальный расчёт');
     const result = await postDeliveryWriteoff(
       writeoffDate(raw.date),
       writeoffStore(raw.storeId),
       req.user,
-      typeof raw.note === 'string' ? raw.note.slice(0, 500) : '', tx, key
+      typeof raw.note === 'string' ? raw.note.slice(0, 500) : '', tx, key, config.pilot ? String(raw.version) : undefined
     );
     res.status(201).json(result);
   })

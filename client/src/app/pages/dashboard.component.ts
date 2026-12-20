@@ -2,7 +2,8 @@ import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } 
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/api.service';
-import { Dashboard, Movement, NearExpiryRow } from '../core/models';
+import { isPilot } from '../core/environment';
+import { Dashboard, Movement } from '../core/models';
 import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/format';
 
 @Component({
@@ -53,9 +54,20 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
               <div class="t-sub">ниже минимального запаса · открыть список</div>
             </a>
             <a class="tile" [class.critical]="expiredCount() > 0" routerLink="/stock" [queryParams]="{ tab: 'shelf' }">
-              <div class="t-head"><span class="t-count">{{ soonRows().length }}</span><span class="t-title">истекают партии</span></div>
-              <div class="t-sub">@if (expiredCount() > 0) { ⚠ просрочено: {{ expiredCount() }} партий · } ближайшие {{ soonRows().length }} — открыть список</div>
+              <div class="t-head"><span class="t-count">{{ expiredCount() }}</span><span class="t-title">просрочено партий</span></div>
+              <div class="t-sub">В ближайшие 3 дня — {{ data.expiry?.soon ?? soonRows().length }} · неизвестен срок — {{ data.expiry?.unknown ?? 0 }}</div>
             </a>
+            @if (data.expiry; as e) {
+              <a class="tile" [class.critical]="e.uncovered > 0" routerLink="/stock" [queryParams]="{ tab: 'items', reconcile: e.uncovered ? -1 : null }">
+                <div class="t-head"><span class="t-count">{{ e.uncovered }}</span><span class="t-title">позиций для сверки партий</span></div>
+                <div class="t-sub">
+                  @if (e.uncovered) { Без партий
+                    @for (q of e.uncoveredByUnit | keyvalue; track q.key) { {{ fmtQty(q.value,q.key) }} }
+                  }
+                  @if (e.held || e.unknownCost) { <div>Карантин — {{ e.held }} · без цены — {{ e.unknownCost }}</div> }
+                </div>
+              </a>
+            }
           </div>
         }
 
@@ -82,14 +94,14 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
             </div>
 
             <div>
-              <h3>⏳ Истекает срок годности (по партиям)</h3>
+              <h3>⏳ Сроки партий</h3>
               <table class="tbl stack">
                 <tr class="th-row"><th>Партия</th><th class="num">Остаток</th><th>Приход</th><th>Истекает</th></tr>
-                @for (r of soonRows(); track r.productId + r.receiptDate) {
+                @for (r of soonRows(); track r.lotId ?? (r.productId + r.receiptDate)) {
                   <tr>
                     <td>
                       {{ r.name }}
-                      @if (r.receiptDate === firstReceipt(r)) { <span class="badge gray">1-я партия</span> }
+                      @if (r.lotId) { <span class="badge gray">№{{ r.lotId }}</span> }
                     </td>
                     <td class="num" data-l="остаток">{{ fmtQty(r.qty, r.unitCode) }}</td>
                     <td class="nw muted" data-l="приход">{{ r.receiptDate }}</td>
@@ -98,21 +110,68 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
                         срок неизвестен <span class="badge gray">нужно уточнить</span>
                       } @else {
                         {{ r.expiryDate }}
-                        <span class="badge amber">{{ r.expiryDays }} дн.</span>
+                        @if (r.status==='expired') { <span class="badge red">Срок истёк</span> }
+                        @else { <span class="badge amber">{{ r.expiryDays }} дн.</span> }
                       }
                     </td>
                   </tr>
                 } @empty { <tr class="empty"><td colspan="4">Партий, истекающих в ближайшие дни, нет 👍</td></tr> }
               </table>
-              @if (soonRows().length > 4) {
+              @if (expiryCount() > soonRows().length) {
                 <a class="muted more" routerLink="/stock" [queryParams]="{ tab: 'shelf' }">
-                  ещё {{ soonRows().length - 4 }} партий →
+                  ещё {{ expiryCount() - soonRows().length }} партий →
                 </a>
               }
             </div>
           </div>
         }
       </div>
+
+      <!-- ============ БЛОК C2. Готовая продукция: сроки и карантин ============ -->
+      @if (pilot && data.finishedExpiry; as fe) {
+        <div class="panel">
+          <div class="row" style="align-items:center">
+            <h3 style="margin:0">🏭 Готовая продукция</h3>
+            <span class="spacer"></span>
+            <a class="btn sm" routerLink="/stock" [queryParams]="{ tab: 'finished', status: 'expired' }">Просроченные</a>
+            <a class="btn sm" routerLink="/stock" [queryParams]="{ tab: 'finished', status: 'soon' }">Скоро истекают</a>
+          </div>
+          <div class="tiles" style="margin-top:10px">
+            <a class="tile" [class.critical]="fe.expired > 0" routerLink="/stock" [queryParams]="{ tab: 'finished', status: 'expired' }">
+              <div class="t-head"><span class="t-count">{{ fe.expired }}</span><span class="t-title">просрочено партий</span></div>
+              <div class="t-sub">срок истёк · открыть список</div>
+            </a>
+            <a class="tile" routerLink="/stock" [queryParams]="{ tab: 'finished', status: 'soon' }">
+              <div class="t-head"><span class="t-count">{{ fe.soon }}</span><span class="t-title">скоро истекает</span></div>
+              <div class="t-sub">срок выходит в ближайшие дни · открыть список</div>
+            </a>
+            <a class="tile" routerLink="/stock" [queryParams]="{ tab: 'finished', status: 'quarantine' }">
+              <div class="t-head"><span class="t-count">{{ fe.quarantine }}</span><span class="t-title">на карантине</span></div>
+              <div class="t-sub">удержано или заморожено · открыть список</div>
+            </a>
+          </div>
+          @if (finishedRows().length) {
+            <div style="margin-top:14px">
+              <h3>⏳ Сроки готовой продукции</h3>
+              <table class="tbl stack">
+                <tr class="th-row"><th>Партия</th><th>Продукт</th><th>Годен до</th><th>Статус</th></tr>
+                @for (r of finishedRows(); track r.batchId) {
+                  <tr>
+                    <td class="nw">№{{ r.batchId }}</td>
+                    <td>{{ r.name }}</td>
+                    <td class="nw" data-l="годен до">{{ r.expiresOn }} <span class="muted">· {{ r.expiryDays }} дн.</span></td>
+                    <td data-l="статус">
+                      @if (r.expiryStatus === 'expired') { <span class="badge red">просрочена</span> }
+                      @else if (r.expiryStatus === 'soon') { <span class="badge amber">скоро {{ r.expiryDays }} дн.</span> }
+                      @else { <span class="badge green">годна</span> }
+                    </td>
+                  </tr>
+                }
+              </table>
+            </div>
+          }
+        </div>
+      }
 
       <!-- ============ БЛОК D. Последние операции ============ -->
       <div class="grid2">
@@ -167,6 +226,7 @@ import { fmtCost, fmtDateTime, fmtMoney, fmtQty, httpErr, trim } from '../core/f
   `],
 })
 export class DashboardComponent implements OnInit {
+  readonly pilot = isPilot;
   private api = inject(ApiService);
   d = signal<Dashboard | null>(null);
   movements = signal<Movement[]>([]);
@@ -177,22 +237,18 @@ export class DashboardComponent implements OnInit {
   trim = trim;
   fmtWhen = fmtDateTime;
 
-  expiredCount = computed(() => (this.d()?.nearExpiry ?? []).filter((r) => r.status === 'expired').length);
-  /**
-   * На панели показываем только то, что ещё можно успеть продать/использовать:
-   * просроченные партии — отдельным счётчиком, их разбор ведётся на странице «Сроки годности».
-   */
-  soonRows = computed(() => (this.d()?.nearExpiry ?? []).filter((r) => r.status !== 'expired').slice(0, 6));
-  /** «всё спокойно» — когда нет ни низких остатков, ни истекающих партий */
-  calm = computed(() => this.lowCount() === 0 && this.expiryCount() === 0);
-  lowCount = computed(() => (this.d()?.lowStock ?? []).length);
-  expiryCount = computed(() => (this.d()?.nearExpiry ?? []).length);
-
-  /** самая ранняя партия позиции: у неё же и самый короткий остаток срока — помечаем в списке */
-  firstReceipt(r: NearExpiryRow): string {
-    const rows = (this.d()?.nearExpiry ?? []).filter((x) => x.productId === r.productId);
-    return rows.length ? rows.reduce((a, b) => (a.receiptDate <= b.receiptDate ? a : b)).receiptDate : '';
-  }
+  expiredCount = computed(() => this.d()?.expiry?.expired ?? (this.d()?.nearExpiry ?? []).filter(r => r.status === 'expired').length);
+  soonRows = computed(() => (this.d()?.nearExpiry ?? []).slice(0,4));
+  finishedRows = computed(() => (this.d()?.finishedNearExpiry ?? []).slice(0, 4));
+  calm = computed(() => {
+    const e = this.d()?.expiry;
+    return !this.lowCount() && !this.expiryCount() && !e?.uncovered && !e?.held && !e?.unknownCost;
+  });
+  lowCount = computed(() => this.d()?.lowStock.length ?? 0);
+  expiryCount = computed(() => {
+    const e = this.d()?.expiry;
+    return e ? e.expired + e.soon + e.unknown : this.d()?.nearExpiry.length ?? 0;
+  });
 
   ngOnInit(): void {
     this.api.dashboard$().subscribe({

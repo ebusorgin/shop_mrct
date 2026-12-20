@@ -55,29 +55,29 @@ export async function applyMovement(client: PoolClient, m: MoveInput): Promise<v
     throw new ApiError(409, `Недостаточно сырья на складе (продукт #${m.productId}): есть ${oldQty}, нужно ${-m.delta}`);
   }
 
-  if (config.pilot && m.lotId != null) {
+  if (config.pilot && (m.lotId != null || (m.type === 'receipt' && m.unitCost !== undefined))) {
     // Сохраняем также стоимость ещё не разобранной части старого остатка.
     await client.query(`update stock set
       avg_cost=case when qty+$2::numeric=0 then 0
         else (qty*avg_cost+$2::numeric*$3::numeric)/(qty+$2::numeric) end,
       qty=qty+$2::numeric, updated_at=now() where product_id=$1`, [m.productId, m.delta, m.unitCost ?? oldCost]);
   } else {
-  // Средневзвешенная себестоимость считается в numeric внутри БД:
-  // double в JS даёт хвосты (0.15000000000000002) и портит отчёты.
-  await client.query(
-    `update stock set
-       qty = qty + $2::numeric,
-       avg_cost = case
-         when $3::text = 'receipt' and $4::numeric is not null then
-           case when qty + $2::numeric > 0
-                then round((qty * avg_cost + $2::numeric * $4::numeric) / (qty + $2::numeric), 6)
-                else round($4::numeric, 6) end
-         else avg_cost
-       end,
-       updated_at = now()
-     where product_id = $1`,
-    [m.productId, m.delta, m.type, m.unitCost ?? null]
-  );
+    // Средневзвешенная себестоимость считается в numeric внутри БД:
+    // double в JS даёт хвосты (0.15000000000000002) и портит отчёты.
+    await client.query(
+      `update stock set
+         qty = qty + $2::numeric,
+         avg_cost = case
+           when $3::text = 'receipt' and $4::numeric is not null then
+             case when qty + $2::numeric > 0
+                  then round((qty * avg_cost + $2::numeric * $4::numeric) / (qty + $2::numeric), 6)
+                  else round($4::numeric, 6) end
+           else avg_cost
+         end,
+         updated_at = now()
+       where product_id = $1`,
+      [m.productId, m.delta, m.type, m.unitCost ?? null]
+    );
   }
   await client.query(
     `insert into movements (product_id, type, qty, unit_cost, doc_type, doc_id, comment, user_id, user_login, lot_id, created_at)
@@ -171,7 +171,7 @@ async function selectLots(client: PoolClient, productId: number, qty: number,
     const missing = qty - takes.reduce((sum, t) => sum+t.qty, 0);
     if (missing > 1e-9) takes.push({ lotId: null, qty: missing, unitCost: stock?.cost ?? 0 });
   }
-  const uncovered = Math.abs(gap) > 1e-9 ? gap : undefined;
+  const uncovered = gap || undefined;
   return { cost: takes.reduce((sum,t) => sum+t.qty*t.unitCost, 0), takes, stockQty, available,
     enough: !uncovered && available >= qty, uncovered, blocked };
 }

@@ -44,6 +44,7 @@ export const config = {
     documents: enabled('DOCUMENT_SCHEDULER_ENABLED'),
     sheetWatcher: enabled('SHEET_WATCHER_ENABLED') && !pilot,
     push: enabled('PUSH_ENABLED') && !pilot,
+    expiry: enabled('EXPIRY_WATCHER_ENABLED'),
   },
   port: Number(process.env.PORT ?? 4000),
   // интерфейс прослушивания: за nginx на сервере — 127.0.0.1, для доступа по LAN — 0.0.0.0 (по умолчанию)

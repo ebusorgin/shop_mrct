@@ -17,6 +17,7 @@ import { recipesRouter } from './routes/recipes';
 import { dashboardRouter } from './routes/dashboard';
 import { pointsRouter } from './routes/points';
 import { suppliersRouter } from './routes/suppliers';
+import { productionRouter } from './routes/production';
 import { ordersRouter } from './routes/orders';
 import { reportsRouter } from './routes/reports';
 import { auditRouter } from './routes/audit';
@@ -29,6 +30,8 @@ import { settingsRouter } from './routes/settings';
 import { aiRouter } from './routes/ai';
 import { qoderRouter } from './routes/qoder';
 import { requireAdmin, requireAuth, requireOffice } from './services/auth';
+import { receiptsRouter } from './routes/receipts';
+import { lossesRouter } from './routes/losses';
 import { qoderCliVersion } from './services/qoder-cli';
 import { currencySettings } from './services/settings';
 import { requestLogger } from './services/logger';
@@ -114,6 +117,8 @@ export function createApp(): express.Express {
   }));
   // страница своего магазина — только для магазинных сотрудников
   app.use('/api/store', storeRouter);
+  if (config.pilot) app.use('/api/receipts', receiptsRouter);
+  if (config.pilot) app.use('/api/losses', lossesRouter);
   // офисные разделы: магазинному сотруднику закрыты (он видит только свою точку)
   app.use('/api/meta', requireOffice, metaRouter);
   app.use('/api/products', requireOffice, productsRouter);
@@ -132,6 +137,7 @@ export function createApp(): express.Express {
   // поставщики и накладные, оцифрованные с фото (только чтение)
   app.use('/api/suppliers', requireOffice, suppliersRouter);
   // архив заказов магазинов по датам доставки
+  if (config.pilot) app.use('/api/production',requireOffice,productionRouter);
   app.use('/api/orders', requireOffice, ordersRouter);
   // отчёты по продажам (отгрузкам) за период; себестоимость видит только офис
   app.use('/api/reports', requireOffice, reportsRouter);
@@ -142,8 +148,12 @@ export function createApp(): express.Express {
   app.use('/api/sheet-changes', requireOffice, sheetChangesRouter);
   // браузерные push-уведомления офиса (Web Push)
   app.use('/api/push', requireOffice, pushRouter);
-  // настройки CRM (транспорт GPT и т.п.) — только администратор
-  app.use('/api/settings', requireAdmin, settingsRouter);
+  // настройки CRM (транспорт GPT и т.п.) — только администратор;
+  // правила сроков готовой продукции доступны и сотруднику офиса
+  app.use('/api/settings', (req, res, next) => {
+    if (req.path === '/finished-expiry') return requireOffice(req, res, next);
+    return requireAdmin(req, res, next);
+  }, settingsRouter);
   // подсказки ИИ (спросить — и подставить в поле): читают справочник, в базу не пишут
   app.use('/api/ai', requireOffice, aiRouter);
   // чат с Qoder: переписка и история диалогов, только администратор

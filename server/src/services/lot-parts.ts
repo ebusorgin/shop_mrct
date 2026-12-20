@@ -21,6 +21,9 @@ export function lotDate(value: unknown): string | undefined {
 }
 
 export function lotFields(raw: Record<string, unknown>) {
+  if (['held','noExpiry'].some(k => raw[k] != null && typeof raw[k] !== 'boolean')) {
+    throw new ApiError(400, 'Проверьте признаки карантина и бессрочности');
+  }
   const supplierBatch = typeof raw.supplierBatch === 'string' ? raw.supplierBatch.trim() : '';
   if (supplierBatch.length > 80) throw new ApiError(400, 'Номер серии длиннее 80 символов');
   const expiresOn = lotDate(raw.expiresOn);
@@ -43,13 +46,13 @@ export function lotParts(input: unknown): LotPart[] {
 
 // Деньги сверяются до пара, количество — без допуска. Не складываем денежные суммы в float.
 export async function checkParts(client: PoolClient, parts: LotPart[], qty: number | string,
-    amount: number | string, shelfDays: number | null) {
+    amount: number | string, shelfDays: number | null, multiplier = 1) {
   if (shelfDays != null && parts.some(p => p.noExpiry)) {
     throw new ApiError(400, 'Материал имеет норматив годности. Бессрочная партия недопустима');
   }
   const { rows: [s] } = await client.query(`
-    select sum(qty)=$2::numeric as quantity, round(sum(qty*price),2)=round($3::numeric,2) as money
-      from jsonb_to_recordset($1::jsonb) p(qty numeric, price numeric)`, [JSON.stringify(parts), qty, amount]);
+    select sum(qty)=$2::numeric as quantity, round(sum(qty*price),2)=round($3::numeric*$4::numeric,2) as money
+      from jsonb_to_recordset($1::jsonb) p(qty numeric, price numeric)`, [JSON.stringify(parts), qty, amount, multiplier]);
   if (!s.quantity || !s.money) throw new ApiError(409, 'Сверьте количество и сумму всех частей с исходной строкой');
 }
 

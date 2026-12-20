@@ -9,6 +9,7 @@
  */
 import { accountingAccess } from '../services/accounting-guards';
 import { Router } from 'express';
+import { config } from '../config';
 import { pool } from '../db';
 import { ApiError, wrap } from '../http';
 import { auditTx } from '../services/audit';
@@ -92,6 +93,7 @@ reportsRouter.get(
     const { from, to } = parsePeriod(req);
     res.json(
       await statisticsReport({
+        issuedOnly: config.pilot && req.query.issuedOnly==='1',
         from,
         to,
         storeId: parseId(req.query.storeId, 'storeId'),
@@ -254,6 +256,7 @@ reportsRouter.patch(
     const client = await pool.connect();
     try {
       await client.query('begin');
+      if (config.pilot) await client.query('select pg_advisory_xact_lock(71004,1)');
       const { rows: found } = await client.query<{ id: number; price: number; cost: number }>(
         `select s.id, s.price::float8 price, s.cost_price::float8 cost
            from product_skus s

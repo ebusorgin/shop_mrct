@@ -37,6 +37,19 @@ try {
   const stock = await (await request('/stock', office)).json();
   assert.ok(stock.length && stock.every(s => typeof s.uncovered === 'number'));
   console.log('Остатков', stock.length, 'для сверки', stock.filter(s => s.uncovered !== 0).length);
+  const dashboard = await (await request('/dashboard?expiryLimit=1', office)).json();
+  assert.ok(dashboard.nearExpiry.length <= 1);
+  assert.equal(dashboard.expiry.uncovered, stock.filter(s => s.uncovered !== 0).length);
+  assert.ok(['soon','unknown','expired','held','unknownCost'].every(k=>Number.isInteger(dashboard.expiry[k])));
+  const shelf = await (await request('/stock/near-expiry?limit=500',office)).json();
+  assert.equal(shelf.length,Math.min(500,dashboard.expiry.expired+dashboard.expiry.soon+dashboard.expiry.unknown));
+  const sample = stock.find(s=>s.hasLots) ?? stock.find(s=>s.uncovered) ?? stock[0];
+  const lots = await (await request('/stock/lots?productId='+sample.productId,office)).json();
+  assert.ok(Array.isArray(lots) && lots.every(l => Array.isArray(l.acts)));
+  const lotId = lots[0]?.id ?? 1;
+  const movements = await (await request('/stock/movements?lotId='+lotId,office)).json();
+  assert.ok(Array.isArray(movements) && movements.every(m=>m.lotId===lotId));
+  console.log('Сверены панель, сроки, карточка и фильтр движений по партии');
   const archive = await (await request('/orders/archive', office)).json();
   const order = archive.orders.find(o => o.deliveryDate < archive.today && o.issued && o.storeId === 103);
   assert.ok(order);
@@ -53,11 +66,17 @@ try {
   assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
   const period = '?from=' + date + '&to=' + date + '&storeId=' + order.storeId;
   await request('/reports/sales' + period, office);
+  const chart = await (await request('/reports/charts'+period,office)).json();
+  assert.ok(chart.stock.aging.buckets.some(b => b.label === 'Не сверено'));
+  const chartFile = await request('/reports/charts-export'+period,office);
+  assert.equal(Buffer.from(await chartFile.arrayBuffer()).subarray(0,2).toString(),'PK');
   const xlsx = await request('/reports/monthly-export' + period, office);
   assert.equal(Buffer.from(await xlsx.arrayBuffer()).subarray(0, 2).toString(), 'PK');
   console.log('PDF, отчёт и Excel доступны');
   const preview = await (await request('/orders/delivery-writeoff/preview' + query, office)).json();
   assert.ok(preview.lines.length);
+  assert.ok(preview.lines.every(l=>typeof l.available==='number' && Array.isArray(l.takes) && l.blocked));
+  assert.ok(preview.lines.every(l=>!l.enough || (!l.uncovered && l.available>=l.qty)));
   console.log('Предварительный расчёт, строк', preview.lines.length, 'блокировок', preview.shortages);
   await request('/orders/history/conflicts', office, undefined, 403);
   const admin = await login('admin');
@@ -72,6 +91,7 @@ try {
     assert.ok(own.orders.length && own.orders.every(o => o.storeId === id));
     assert.ok(own.orders.every(o => o.items.every(i => !('cost' in i || 'costPrice' in i))));
     await request('/stock', store, undefined, 403);
+    await request('/stock/lots?productId='+sample.productId,store,undefined,403);
   }
   console.log('Проверено разделение доступа двух магазинов, офиса и администратора');
 } finally {

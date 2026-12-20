@@ -1,1 +1,1 @@
-export const isPilot = location.hostname === 'test.mix.severomorets.com';
+export const isPilot = location.hostname === 'mixpilot.localhost' || location.hostname === 'test.mix.severomorets.com';

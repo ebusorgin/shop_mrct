@@ -1,3 +1,5 @@
+import { fingerprint, recordOrderVersion, type SourceCell } from './order-version';
+import { ensureOrderableSkus } from './store-catalog';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ApiError } from '../http';
@@ -12,6 +14,7 @@ export interface ImportOptions {
 }
 
 interface Candidate {
+  cells:SourceCell[];
   date: string;
   storeId: number;
   items: Map<number, number>;
@@ -19,6 +22,8 @@ interface Candidate {
 
 type Item = { packagingId: number; qty: number };
 interface Difference {
+  cells:SourceCell[];
+  deltas:{packagingId:number;delta:number}[];
   date: string;
   storeId: number;
   before: Item[];
@@ -54,15 +59,19 @@ export async function compareAndImport(orders: Candidate[], options: ImportOptio
     const changes: Difference[] = [];
     const actor = options.actor;
     for (const date of [...new Set(orders.map(o => o.date))].sort()) await lockDeliveryDate(client, date);
-    for (const { date, storeId, items } of orders) {
+    for (const { date, storeId, items,cells } of orders) {
       const { rows: before } = await client.query<Item>(`
         select i.packaging_id as "packagingId",i.qty::int qty from store_orders o
         join store_order_items i on i.order_id=o.id where o.delivery_date=$1 and o.store_id=$2
         order by i.packaging_id`, [date, storeId]);
-      const proposed = [...items.entries()].sort(([a],[b]) => a-b).map(([packagingId, qty]) => ({ packagingId, qty }));
+      // Пустые и непривязанные ячейки не аннулируют другие строки.
+      const merged = new Map(before.map(l=>[l.packagingId,l.qty]));
+      for (const [id,qty] of items) if (qty) merged.set(id,qty); else merged.delete(id);
+      const proposed = [...merged.entries()].sort(([a],[b]) => a-b).map(([packagingId, qty]) => ({ packagingId, qty }));
       if (JSON.stringify(before) === JSON.stringify(proposed)) continue;
       const reason = await orderLockReason(client, date, storeId);
-      changes.push({ date, storeId, before, proposed, reason });
+      const deltas = [...items].map(([packagingId,n])=>({packagingId,delta:n-(before.find(b=>b.packagingId===packagingId)?.qty ?? 0)}));
+      changes.push({ date, storeId, before, proposed, reason, cells, deltas });
     }
     const token = createHash('sha256').update(JSON.stringify(changes)).digest('hex');
     if (options.expected !== undefined && options.expected !== token) {
@@ -76,6 +85,10 @@ export async function compareAndImport(orders: Candidate[], options: ImportOptio
         continue;
       }
       const { date, storeId, proposed } = change;
+      // Справочник мог измениться между чтением копии листа и применением.
+      // Блокируем только переданные листом позиции, не трогая пропущенные строки.
+      await ensureOrderableSkus(change.cells.filter(cell=>cell.value>0).map(cell=>cell.packagingId),
+        {client, lock:true});
       const { rows: [order] } = await client.query(`
         insert into store_orders(store_id,delivery_date,created_by,updated_by)
           values ($1,$2,$3,$3)
@@ -85,6 +98,7 @@ export async function compareAndImport(orders: Candidate[], options: ImportOptio
       await client.query(`insert into store_order_items(order_id,packaging_id,qty)
         select $1,"packagingId",qty from jsonb_to_recordset($2) x("packagingId" int, qty int)`,
         [order.id, JSON.stringify(proposed)]);
+      await recordOrderVersion(client,order.id,'sheet',actor,change.cells);
       await auditTx(client, actor, { action: 'sync', entity: 'store_order', entityId: order.id,
         title: 'Импорт заказа из сохранённого листа', details: { ...change, source: 'sheet' } });
       applied++;
@@ -93,17 +107,23 @@ export async function compareAndImport(orders: Candidate[], options: ImportOptio
   });
 }
 
-export async function pendingConflicts() {
-  return pool.query(`
+const conflictFields = `
     select id::text, delivery_date::text as date, store_id as "storeId", source,
            before_items as before, proposed_items as proposed, reason, proposed_login as login,
            created_at as "createdAt"
-      from pilot_order_conflicts where resolved_at is null order by created_at desc,id desc`);
+      from pilot_order_conflicts where resolved_at is null`;
+
+export async function pendingConflicts() {
+  const {rows} = await pool.query(conflictFields+' order by created_at desc,id desc');
+  return {rows:rows.map(row=>({...row,version:fingerprint(row)}))};
 }
 
-export async function keepOrder(id: string, decision: string, actor: Actor) {
+export async function keepOrder(id: string, decision: string, actor: Actor, version:unknown) {
   if (!/^\d+$/.test(id) || !decision.trim()) throw new ApiError(400, 'Укажите номер и основание решения');
   return tx(async c => {
+    const { rows: [open] } = await c.query(conflictFields+' and id=$1 for update',[id]);
+    if (!open || version!==fingerprint(open))
+      throw new ApiError(409,'Расхождение изменилось или уже закрыто. Сверьте обновлённую очередь');
     const { rows: [row] } = await c.query(`
       update pilot_order_conflicts set decision=$2,resolved_at=now(),resolved_by=$3
        where id=$1 and resolved_at is null returning store_id,delivery_date,before_items,proposed_items`,

@@ -152,7 +152,7 @@
                 @if (windowOpen()) {
                   Осталось {{ deadlineCountdown() }}
                 } @else {
-                  Приём закрыт
+                  {{ savedOrder()?.confirmed ? 'Заказ подтверждён для производства' : 'Приём закрыт' }}
                 }
               </div>
             </div>
@@ -175,8 +175,19 @@
                 </div>
               }
             </div>
-          } @else {
+          } @else if (!unavailable().length) {
             <p class="r-empty">Добавьте продукцию из списка — здесь появится состав заказа.</p>
+          }
+          @for (i of unavailable(); track i.packagingId) {
+            <div class="unavailable">
+              <strong>{{ i.name }} · №{{ i.packagingId }} · {{ i.qty }} уп.</strong>
+              <div>Недоступна для заказа. {{ qtyOf(i.packagingId) ? 'Сохранена в заказе.' : 'Будет снята при сохранении.' }}</div>
+              @if (windowOpen()) {
+                <button type="button" class="btn sm" [disabled]="saving()" (click)="toggleUnavailable(i.packagingId,i.qty)">
+                  {{ qtyOf(i.packagingId) ? 'Удалить из заказа' : 'Вернуть в заказ' }}
+                </button>
+              }
+            </div>
           }
         </div>
         <div class="r-comment">
@@ -194,13 +205,23 @@
           <div class="weight"><span>Общий вес</span><b>{{ fmtQty(totalWeight(), 'г') }}</b></div>
           <div class="actions">
             <button type="button" class="btn primary" (click)="saveOrder()"
-                    [disabled]="!windowOpen() || !selectedCount() || saving() || (!!savedOrder() && !orderDirty())">
+                    [disabled]="!windowOpen() || !hasSavableItems() || saving() || !!conflict() || (!!savedOrder() && !orderDirty())">
               {{ saving() ? 'Сохраняем…' : (savedOrder() ? 'Сохранить изменения' : 'Оформить заказ') }}
             </button>
             <button type="button" class="btn" (click)="clearOrder()"
                     [disabled]="!windowOpen() || (!selectedCount() && !comment())">Очистить</button>
           </div>
           @if (saveErr()) { <div class="r-err" role="alert">{{ saveErr() }}</div> }
+          @if (conflict(); as current) {
+            <div class="unavailable">
+              <strong>Сейчас в заказе</strong>
+              @for (i of current.items; track i.packagingId) {
+                <div>{{ i.name }} · №{{ i.packagingId }} · {{ i.qty }} уп.</div>
+              } @empty { <div>Позиций нет</div> }
+              @if (current.comment) { <div>{{ current.comment }}</div> }
+              <button class="btn sm" type="button" (click)="load(true)">Загрузить состав и оставить мой комментарий</button>
+            </div>
+          }
           <div class="note">
             @if (!windowOpen()) {
               Приём закрыт — изменения больше не сохраняются

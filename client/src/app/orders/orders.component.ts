@@ -170,14 +170,17 @@ export class OrdersComponent implements OnInit {
   });
 
   /** Магазин может оформить заказ на выбранную дату, пока приём не закрыт. */
-  canOrderSelected = computed(() => this.storeMode && !!this.selectedWindow()?.open);
+  canOrderSelected = computed(() => this.storeMode && !!this.selectedWindow()?.open
+    && !this.group()?.orders.some(o => o.confirmed || o.issued));
+
+  canWriteoff = computed(() => !this.storeMode && this.group()?.orders.some(o => !o.confirmed));
 
   /** Отчёт-отгрузку можно выгрузить, когда приём заказов на дату уже закрыт. */
   canDownloadReport = computed(() => {
     // Отчёт доступен для любой даты с заказами — и для ещё открытого окна приёма,
     // чтобы офис мог проверить документ до закрытия заказа.
     const group = this.group();
-    return !!this.selectedDate() && !!group && group.orders.length > 0;
+    return !!this.selectedDate() && !!group && group.orders.some(o => !o.confirmed || o.issued);
   });
 
   todayIso = computed(() => this.archive()?.today ?? '');

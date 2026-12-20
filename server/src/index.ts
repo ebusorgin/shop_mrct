@@ -10,6 +10,7 @@ import { attachQoderWs } from './services/ws-qoder';
 import { startImportQueue } from './services/import-queue';
 import { startDocumentScheduler } from './services/document-scheduler';
 import { startSheetWatcher } from './services/sheet-watcher';
+import { startExpiryWatcher } from './services/finished-expiry-notifier';
 import { logger } from './services/logger';
 
 /** Сколько ждём завершения текущих запросов при остановке (PM2/systemd дают ~30 с). */
@@ -45,6 +46,8 @@ async function main(): Promise<void> {
   if (config.jobs.documents) startDocumentScheduler();
   // автоопрос Google-таблицы: история изменений и уведомления без ручного синка
   if (config.jobs.sheetWatcher) startSheetWatcher();
+  // проверка сроков годности и карантина готовой продукции (уведомления офиса)
+  if (config.jobs.expiry) startExpiryWatcher();
 
   // ------- корректная остановка (PM2 stop/restart, systemctl stop) -------
   // Идемпотентно: SIGTERM и SIGINT могут прийти подряд, повторный вызов ничего не делает.

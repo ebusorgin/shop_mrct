@@ -60,13 +60,13 @@ npm run autostart:remove      # убрать автозапуск
 
 ## Автодеплой на боевой сервер
 
-> Сервер: `5.222.9.164` (`mix.severomorets.com`). Выкладку выполняет серверный таймер `mixmarkt-autodeploy.timer`. Тестовый стенд удалён 19.12.2026.
+> Сервер: `5.222.9.164` (`mix.severomorets.com`). Выкладка идёт из GitHub Actions при пуше в `main`; серверный таймер остаётся страховкой. Тестовый стенд удалён 19.12.2026.
 
-Пуш в `main` — и через пару минут на сервере уже новая версия: таймер забирает `origin/main` и применяет релиз через `apply-release.sh`.
+Пуш в `main` — и через пару минут на сервере уже новая версия.
 
-**Workflow `.github/workflows/deploy.yml` (`Release`)** прогоняет тесты на PostgreSQL 16 и собирает `release.tgz` как артефакт GitHub Actions. На сервер он ничего не отправляет и секретов деплоя не использует.
+**GitHub Actions (основной путь).** Workflow `.github/workflows/deploy.yml`: тесты на PostgreSQL 16 → сборка сервера и клиента → `release.tgz` уезжает по SSH на `5.222.9.164` → `apply-release.sh` применяет релиз с откатом при сбое. Нужен один секрет репозитория — `DEPLOY_SSH_KEY` (приватный ключ пользователя `deployer`).
 
-**Выкладка — серверный таймер.** `mixmarkt-autodeploy.timer` каждые 2 минуты запускает
+**Серверный таймер (страховка).** `mixmarkt-autodeploy.timer` каждые 2 минуты запускает
 `/opt/mixmarkt-crm/bin/autodeploy.sh`: `git fetch origin/main` → если SHA отличается от
 `.deployed-sha`, коммит выкачивается в `/opt/mixmarkt-crm/src`, там собираются сервер и клиент
 (`npm ci` только при смене `package-lock.json`), затем вызывается тот же `apply-release.sh`.
@@ -82,8 +82,8 @@ npm run autostart:remove      # убрать автозапуск
 - **Логи и состояние:** `/var/log/mixmarkt-deploy.log` (logrotate), текущий коммит — `/opt/mixmarkt-crm/.deployed-sha`.
   Коммит, на котором упала сборка, пишется в `/opt/mixmarkt-crm/.build-failed-sha` и больше не повторяется
   (сбросить: `rm /opt/mixmarkt-crm/.build-failed-sha`).
-- **Ручной запуск:** `systemctl start mixmarkt-autodeploy.service` (сразу проверить `origin/main`) или
-  `sudo /opt/mixmarkt-crm/bin/apply-release.sh /tmp/release-<sha>.tgz`.
+- **Ручной запуск:** `systemctl start mixmarkt-autodeploy.service` (сразу проверить `origin/main`),
+  кнопка *Run workflow* в GitHub или `sudo /opt/mixmarkt-crm/bin/apply-release.sh /tmp/release-<sha>.tgz`.
 - **Ресурсы:** сборка на VPS идёт с `nice 10` и `--max-old-space-size=1024`, на сервере 2 ГБ swap-файла;
   сборка занимает около минуты и не мешает работающему сервису (он перезапускается только на выкладке).
 

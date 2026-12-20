@@ -60,20 +60,18 @@ npm run autostart:remove      # убрать автозапуск
 
 ## Автодеплой на боевой сервер
 
-Пуш в `main` — и через пару минут на сервере уже новая версия. Выкладка одна и та же для обоих путей
-(скрипт `/opt/mixmarkt-crm/bin/apply-release.sh`), поэтому они не конфликтуют.
+> Сервер: `5.222.9.164` (`mix.severomorets.com`). Выкладку выполняет серверный таймер `mixmarkt-autodeploy.timer`. Тестовый стенд удалён 19.12.2026.
 
-**Путь 1 — GitHub Actions (основной).** Workflow `.github/workflows/deploy.yml`: GitHub собирает
-сервер и клиент, архив едет по SSH на сервер, сервис перезапускается. Нужен один секрет репозитория —
-`DEPLOY_SSH_KEY` (приватный ключ `deployer`). Если секрета нет, job `deploy` падает на шаге
-«Проверить наличие секрета», но деплой всё равно произойдёт вторым путём.
+Пуш в `main` — и через пару минут на сервере уже новая версия: таймер забирает `origin/main` и применяет релиз через `apply-release.sh`.
 
-**Путь 2 — серверный таймер (страховка).** `mixmarkt-autodeploy.timer` каждые 2 минуты запускает
+**Workflow `.github/workflows/deploy.yml` (`Release`)** прогоняет тесты на PostgreSQL 16 и собирает `release.tgz` как артефакт GitHub Actions. На сервер он ничего не отправляет и секретов деплоя не использует.
+
+**Выкладка — серверный таймер.** `mixmarkt-autodeploy.timer` каждые 2 минуты запускает
 `/opt/mixmarkt-crm/bin/autodeploy.sh`: `git fetch origin/main` → если SHA отличается от
 `.deployed-sha`, коммит выкачивается в `/opt/mixmarkt-crm/src`, там собираются сервер и клиент
 (`npm ci` только при смене `package-lock.json`), затем вызывается тот же `apply-release.sh`.
 
-- **Сервер** (`37.230.115.170`, `/opt/mixmarkt-crm`): пользователь `deployer` входит только по ключу, а `sudo`
+- **Сервер** (`5.222.9.164`, `/opt/mixmarkt-crm`): пользователь `deployer` входит только по ключу, а `sudo`
   ему разрешён ровно на один скрипт — `apply-release.sh` (правило в `/etc/sudoers.d/mixmarkt-deploy`).
 - **Что делает `apply-release.sh`:** дамп БД в `/var/backups/mixmarkt/pre-deploy-*.dump` → (при изменении
   `package-lock.json`) `npm ci --omit=dev` → подмена `server/dist` и `client/dist/crm` → `systemctl restart mixmarkt-crm`
@@ -84,14 +82,14 @@ npm run autostart:remove      # убрать автозапуск
 - **Логи и состояние:** `/var/log/mixmarkt-deploy.log` (logrotate), текущий коммит — `/opt/mixmarkt-crm/.deployed-sha`.
   Коммит, на котором упала сборка, пишется в `/opt/mixmarkt-crm/.build-failed-sha` и больше не повторяется
   (сбросить: `rm /opt/mixmarkt-crm/.build-failed-sha`).
-- **Ручной запуск:** `systemctl start mixmarkt-autodeploy.service` (сразу проверить `origin/main`),
-  кнопка *Run workflow* в GitHub или `sudo /opt/mixmarkt-crm/bin/apply-release.sh /tmp/release-<sha>.tgz`.
+- **Ручной запуск:** `systemctl start mixmarkt-autodeploy.service` (сразу проверить `origin/main`) или
+  `sudo /opt/mixmarkt-crm/bin/apply-release.sh /tmp/release-<sha>.tgz`.
 - **Ресурсы:** сборка на VPS идёт с `nice 10` и `--max-old-space-size=1024`, на сервере 2 ГБ swap-файла;
   сборка занимает около минуты и не мешает работающему сервису (он перезапускается только на выкладке).
 
 ### HTTPS и cookie сессии
 
-Прод работает через nginx (`aiternitas.ru` → `127.0.0.1:4000`), поэтому в `server/.env` на сервере
+Прод работает через nginx (`mix.severomorets.com` → `127.0.0.1:4000`), поэтому в `server/.env` на сервере
 должно быть `TRUST_PROXY=1` — тогда приложение видит реальный IP клиента и `X-Forwarded-Proto`.
 Cookie сессии получает `Secure` автоматически на HTTPS-запросах (`COOKIE_SECURE` пустой);
 `COOKIE_SECURE=true/false` принудительно переопределяет это поведение. Без TLS пароль и cookie

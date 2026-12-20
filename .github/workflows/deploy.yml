@@ -2,7 +2,7 @@
 # Пуш в main -> тесты на PostgreSQL -> сборка -> артефакт release.
 # Выкладку на прод выполняет серверный таймер mixmarkt-autodeploy.timer на 5.222.9.164
 # (git fetch origin/main -> сборка -> apply-release.sh). GitHub Actions ничего не деплоит.
-# Старый сервер 37.230.115.170 выведен из работы и только перенаправляет на https://mix.severomorets.com.
+# Старый сервер выведен из работы и только перенаправляет на https://mix.severomorets.com.
 name: Release
 
 on:

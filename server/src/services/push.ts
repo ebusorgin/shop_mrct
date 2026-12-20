@@ -26,7 +26,7 @@ interface SubscriptionRow {
 }
 
 const APP_KEY = 'push';
-const SUBJECT = process.env.PUSH_SUBJECT ?? 'https://aiternitas.ru';
+const SUBJECT = process.env.PUSH_SUBJECT ?? 'https://mix.severomorets.com';
 
 let keysPromise: Promise<VapidKeys> | null = null;
 

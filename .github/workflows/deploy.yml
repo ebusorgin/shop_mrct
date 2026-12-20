@@ -1,18 +1,29 @@
-# Проверка и сборка релиза.
-# Пуш в main -> тесты на PostgreSQL -> сборка -> артефакт release.
-# Выкладку на прод выполняет серверный таймер mixmarkt-autodeploy.timer на 5.222.9.164
-# (git fetch origin/main -> сборка -> apply-release.sh). GitHub Actions ничего не деплоит.
-# Старый сервер выведен из работы и только перенаправляет на https://mix.severomorets.com.
-name: Release
+# Автодеплой на боевой сервер.
+# Пуш в main -> тесты на PostgreSQL -> сборка на раннере GitHub -> архив уезжает по SSH
+# на 5.222.9.164 -> apply-release.sh применяет релиз (с откатом при сбое).
+# Красные тесты блокируют сборку и выкладку.
+# Нужен один секрет репозитория: DEPLOY_SSH_KEY (приватный ключ пользователя deployer
+# на сервере; публичная часть в /home/deployer/.ssh/authorized_keys).
+# Серверный таймер mixmarkt-autodeploy.timer остаётся страховкой и работает через тот же
+# apply-release.sh и общий lock.
+name: Deploy
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+# Деплои не должны идти параллельно: новый ждёт завершения текущего.
 concurrency:
-  group: build-production
+  group: deploy-production
   cancel-in-progress: false
+
+env:
+  DEPLOY_HOST: 5.222.9.164
+  DEPLOY_USER: deployer
+  DEPLOY_PORT: 22
+  # Публичный ключ хоста: ssh-keyscan -t ed25519 5.222.9.164
+  DEPLOY_HOST_KEY: "5.222.9.164 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAwcI43TOU41avLAwPnV7wXEtKuSSVqZryDsmkK5IXYA"
 
 jobs:
   test:
@@ -99,3 +110,57 @@ jobs:
           name: release
           path: release.tgz
           retention-days: 14
+
+  deploy:
+    name: Выкладка
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Проверить наличие секрета
+        id: secret
+        run: |
+          if [ -z "${{ secrets.DEPLOY_SSH_KEY }}" ]; then
+            echo "::warning::Секрет DEPLOY_SSH_KEY не добавлен — выкладку сделает серверный таймер mixmarkt-autodeploy.timer"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Подготовить SSH
+        if: steps.secret.outputs.present == 'true'
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Загрузить архив на сервер
+        if: steps.secret.outputs.present == 'true'
+        run: |
+          scp -P "$DEPLOY_PORT" -i ~/.ssh/id_ed25519 \
+            release.tgz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/release-${GITHUB_SHA}.tgz"
+
+      - name: Применить релиз (с откатом при сбое)
+        if: steps.secret.outputs.present == 'true'
+        run: |
+          ssh -p "$DEPLOY_PORT" -i ~/.ssh/id_ed25519 "$DEPLOY_USER@$DEPLOY_HOST" \
+            "sudo /opt/mixmarkt-crm/bin/apply-release.sh /tmp/release-${GITHUB_SHA}.tgz"
+
+      - name: Проверить, что сайт отвечает
+        if: steps.secret.outputs.present == 'true'
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS -m 10 "https://mix.severomorets.com/api/health"; then
+              echo
+              echo "деплой ${GITHUB_SHA} применён"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::health check не прошёл после деплоя"
+          exit 1

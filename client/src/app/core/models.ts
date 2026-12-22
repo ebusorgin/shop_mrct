@@ -460,7 +460,6 @@ export interface ReportLine {
 /** Документ отчёта по заказу одного магазина за дату доставки. */
 export interface ReportDoc {
   orderVersion?: string;
-  draft?: boolean;
   /** id заказа магазина — к нему привязан сохранённый порядок строк. */
   orderId: number;
   /** Магазин документа (фильтр в шапке). */

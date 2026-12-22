@@ -71,7 +71,6 @@ export interface ReportLine {
 
 export interface ReportDoc {
   orderVersion?: string;
-  draft?: boolean;
   /** id заказа магазина — по нему сохраняется ручной порядок строк. */
   orderId: number;
   /** Магазин документа (для фильтра в шапке отчёта). */
@@ -286,7 +285,6 @@ export async function orderReport(
     let doc = docs.get(r.orderId);
     if (!doc) {
       doc = {
-        draft: config.batch,
         orderId: r.orderId,
         storeId: r.storeId,
         // Номер — год и порядковый номер внутри года (2027-1, 2027-2…);

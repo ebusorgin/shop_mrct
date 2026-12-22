@@ -236,7 +236,7 @@ test('G10 · А5 · свод сохраняет вторую точку при �
   const { documents } = await orderReport(f.date, null);
   assert.deepEqual(documents.map(d => d.storeId).sort(), [901, 902]);
   assert.ok(documents.find(d => d.storeId === 901)?.issuedAt);
-  assert.equal(documents.find(d => d.storeId === 902)?.draft, true);
+  assert.equal(documents.find(d => d.storeId === 902)?.issuedAt, undefined);
 });
 
 test('G12 · А7 · предварительный расчёт не выдаёт номера документов', async () => {

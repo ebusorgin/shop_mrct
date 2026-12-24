@@ -457,6 +457,12 @@ export interface ReportLine {
   categoryPosition: number;
 }
 
+/** Временная правка номера/даты шапки для печати и PDF — в БД не сохраняется. */
+export interface ReportOverride {
+  number?: string;
+  date?: string;
+}
+
 /** Документ отчёта по заказу одного магазина за дату доставки. */
 export interface ReportDoc {
   orderVersion?: string;

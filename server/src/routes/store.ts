@@ -19,7 +19,7 @@ import { auditTx } from '../services/audit';
 import { assertOpenOrder } from '../services/accounting-guards';
 import { requireStore } from '../services/auth';
 import { orderArchive } from '../services/order-archive';
-import { orderReport } from '../services/order-report';
+import { orderReport, parseReportOverrides, applyReportOverrides, safeReportFileName } from '../services/order-report';
 import { createReportPdf } from '../services/order-report-pdf';
 import { deliveryWindows } from '../services/order-window';
 import { ensureOrderableSkus, storeOrderCatalog } from '../services/store-catalog';
@@ -196,12 +196,14 @@ storeRouter.get(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
       throw new ApiError(400, 'date: требуется дата в формате YYYY-MM-DD');
     }
+    const overrides = parseReportOverrides(req.query.overrides);
     const { documents } = await orderReport(date, storeId);
+    applyReportOverrides(documents, overrides);
     const doc = documents[0];
     if (!doc) throw new ApiError(404, 'За эту дату нет документа');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="Otpremnica-${doc.number}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeReportFileName(`Otpremnica-${doc.number}.pdf`)}"`);
     const pdf = createReportPdf(doc);
     pdf.pipe(res);
     pdf.end();

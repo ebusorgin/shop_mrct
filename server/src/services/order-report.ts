@@ -5,6 +5,7 @@
  * storeId = null — документы по всем магазинам, у которых есть заказ на дату.
  */
 import { config } from '../config';
+import { ApiError } from '../http';
 import { editVersionSql } from './order-version';
 import { pool } from '../db';
 import { ensureDeliveryDocNumbers } from './order-numbering';
@@ -100,6 +101,72 @@ export interface ReportDoc {
 
 /** Цена в документе: продажная (как в каталоге) или себестоимость из техкарты. */
 export type ReportPriceMode = 'sale' | 'cost';
+
+/** Временные правки шапки для печати/PDF: в БД не сохраняются. */
+export interface ReportOverride {
+  number?: string;
+  date?: string;
+}
+
+export function parseReportOverrides(raw: unknown): Record<number, ReportOverride> {
+  if (raw === undefined || raw === '') return {};
+  if (typeof raw !== 'string') throw new ApiError(400, 'overrides: ожидается JSON');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ApiError(400, 'overrides: некорректный JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ApiError(400, 'overrides: ожидается объект');
+  }
+  const result: Record<number, ReportOverride> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const orderId = Number(key);
+    if (!Number.isInteger(orderId) || orderId <= 0) throw new ApiError(400, 'overrides: неверный id заказа');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new ApiError(400, 'overrides: неверное значение');
+    }
+    const item: ReportOverride = {};
+    const source = value as Record<string, unknown>;
+    if (source.number !== undefined) {
+      if (typeof source.number !== 'string') throw new ApiError(400, 'overrides.number: ожидается строка');
+      const number = source.number.trim();
+      if (!number || number.length > 60 || /[\u0000-\u001f\u007f]/.test(number)) {
+        throw new ApiError(400, 'overrides.number: укажите номер до 60 символов');
+      }
+      item.number = number;
+    }
+    if (source.date !== undefined) {
+      if (typeof source.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(source.date)) {
+        throw new ApiError(400, 'overrides.date: ожидается дата YYYY-MM-DD');
+      }
+      const parsedDate = new Date(`${source.date}T00:00:00Z`);
+      if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== source.date) {
+        throw new ApiError(400, 'overrides.date: некорректная дата');
+      }
+      item.date = source.date;
+    }
+    if (Object.keys(item).length) result[orderId] = item;
+  }
+  return result;
+}
+
+export function applyReportOverrides(
+  documents: ReportDoc[],
+  overrides: Record<number, ReportOverride>
+): void {
+  for (const doc of documents) {
+    const item = overrides[doc.orderId];
+    if (!item) continue;
+    if (item.number !== undefined) doc.number = item.number;
+    if (item.date !== undefined) doc.deliveryDate = item.date;
+  }
+}
+
+export function safeReportFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_');
+}
 
 interface ReportRow {
   orderVersion: string;

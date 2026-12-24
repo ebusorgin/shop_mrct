@@ -218,6 +218,59 @@ test('R13 · смешанная дата сохраняет точку при о
   },[],'admin',path=>gate(path));
 });
 
+test('Otpremnica · временная правка номера и даты влияет на печать и PDF, но не сохраняется',async()=>{
+  const {confirm,produce,ship}=productionScenario(f);
+  await confirm(1);
+  await ship(1,await produce(1,1),2);
+  const before=(await read(f.api('office','orders/report?date='+f.date+'&storeId=901'))).documents[0];
+  await localBrowser(async(page)=>{
+    await page.goto(origin+'/orders/report?date='+f.date+'&storeId=901');
+    const head=page.locator('article.sheet .head-edit');
+    await head.first().waitFor();
+    const popup=page.locator('.qty-pop');
+    await head.nth(0).click();
+    await popup.getByText('Не сохраняется в базе — влияет только на печать и скачивание PDF.').waitFor();
+    await popup.locator('input.head-text').fill('2026-999');
+    await popup.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await head.nth(0).filter({hasText:'2026-999'}).waitFor();
+    await head.nth(1).click();
+    await popup.locator('input.head-date').fill('2031-05-06');
+    await popup.getByRole('button',{name:'Сохранить',exact:true}).click();
+    await head.nth(1).filter({hasText:'06.05.2031'}).waitFor();
+    assert.equal(await page.locator('article.sheet').getAttribute('aria-label'),'Otpremnica 2026-999');
+    const {doc_no,delivery_date}=((await f.pool.query(
+      'select doc_no, delivery_date::text from store_orders where store_id=901 and delivery_date=$1',
+      [f.date])).rows[0]);
+    assert.equal(Number(doc_no),Number(before.number.split('-')[1]));
+    assert.equal(delivery_date,before.deliveryDate);
+    const again=(await read(f.api('office','orders/report?date='+f.date+'&storeId=901'))).documents[0];
+    assert.equal(again.number,before.number);
+    assert.equal(again.deliveryDate,before.deliveryDate);
+    const pdfResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/orders/report/pdf');
+    const downloaded=page.waitForEvent('download').catch(e=>e);
+    await page.getByRole('button',{name:/Скачать PDF/}).click();
+    const response=await pdfResponse;
+    const dl=await downloaded;
+    assert.ok(!(dl instanceof Error),String(dl));
+    assert.equal(response.status(),200);
+    const url=new URL(response.url());
+    assert.deepEqual(JSON.parse(url.searchParams.get('overrides')||'{}'),{
+      [before.orderId]:{number:'2026-999',date:'2031-05-06'},
+    });
+    assert.equal((await response.body()).subarray(0,4).toString(),'%PDF');
+    assert.equal(dl.suggestedFilename(),'Otpremnica-2026-999.pdf');
+    await dl.delete();
+    const encoded=encodeURIComponent(JSON.stringify({[before.orderId]:{number:'2026-999',date:'2031-05-06'}}));
+    const direct=await f.api('admin','orders/report/pdf?date='+f.date+'&storeId=901&overrides='+encoded);
+    assert.equal(direct.status,200);
+    assert.match(direct.headers.get('content-disposition')||'',/Otpremnica-2026-999\.pdf/);
+    const own=await f.api('north','store/orders/report/pdf?date='+f.date+'&overrides='+
+      encodeURIComponent(JSON.stringify({[before.orderId]:{number:'2026-998'}})));
+    assert.equal(own.status,200);
+    assert.match(own.headers.get('content-disposition')||'',/Otpremnica-2026-998\.pdf/);
+  });
+});
+
 test('R14 · магазин сохраняет комментарий, а архивную строку снимает только явно',async()=>{
   await f.pool.query('insert into store_order_items(order_id,packaging_id,qty) values(1,2,3); update product_skus set archived=true,is_active=false where id=2');
   await localBrowser(async(page,click)=>{

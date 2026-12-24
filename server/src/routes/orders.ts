@@ -17,7 +17,7 @@ import { ApiError, wrap } from '../http';
 import { recordOrderVersion, checkEditVersion, editVersionSql } from '../services/order-version';
 import { auditTx } from '../services/audit';
 import { orderArchive } from '../services/order-archive';
-import { orderReport, VAT_RATE, type ReportLine } from '../services/order-report';
+import { orderReport, VAT_RATE, parseReportOverrides, applyReportOverrides, safeReportFileName, type ReportLine } from '../services/order-report';
 import { updateIssuedDocument, type IssuedLineChange } from '../services/order-documents';
 import { requireAdmin } from '../services/auth';
 import { createReportPdf } from '../services/order-report-pdf';
@@ -204,8 +204,10 @@ ordersRouter.get(
   '/report/pdf',
   wrap(async (req, res) => {
     const { date, storeId, priceMode, vatRate, lang, sort, sortDir } = parseReportQuery(req);
+    const overrides = parseReportOverrides(req.query.overrides);
     const { documents } = await orderReport(date, storeId, priceMode, vatRate, lang);
     if (!documents.length) throw new ApiError(404, 'За эту дату нет документов');
+    applyReportOverrides(documents, overrides);
     if (sort) {
       for (const doc of documents) doc.lines = sortLines(doc.lines, sort, sortDir);
     }
@@ -215,7 +217,7 @@ ordersRouter.get(
       // Единственный документ — прямо PDF, без лишней упаковки в архив.
       const doc = documents[0];
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="Otpremnica-${doc.number}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeReportFileName(`Otpremnica-${doc.number}.pdf`)}"`);
       const pdf = createReportPdf(doc);
       pdf.pipe(res);
       pdf.end();
@@ -224,7 +226,7 @@ ordersRouter.get(
 
     const fileName = storeId == null ? `otpremnice-${date}.zip` : `otpremnica-${date}-store${storeId}.zip`;
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeReportFileName(fileName)}"`);
 
     const archive = new ZipArchive({ zlib: { level: 9 } });
     archive.on('warning', () => undefined);
@@ -232,7 +234,7 @@ ordersRouter.get(
     archive.pipe(res);
     for (const doc of documents) {
       const pdf = createReportPdf(doc);
-      archive.append(pdf, { name: `Otpremnica-${doc.number}.pdf` });
+      archive.append(pdf, { name: safeReportFileName(`Otpremnica-${doc.number}.pdf`) });
       pdf.end();
     }
     await archive.finalize();

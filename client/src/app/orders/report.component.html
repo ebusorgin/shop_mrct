@@ -209,15 +209,17 @@
   }
 
   @for (doc of viewDocuments(); track doc.number) {
-    <article class="sheet" [attr.aria-label]="'Otpremnica ' + doc.number">
+    <article class="sheet" [attr.aria-label]="'Otpremnica ' + docNumber(doc)">
       <header class="doc-top">
         <div class="doc-line">
           <span class="dl">Broj dokumenta:</span>
-          <span class="dv">{{ doc.number }}</span>
+          <span class="dv"><button type="button" class="head-edit" (click)="openHeadEditor($event, doc, 'number')"
+            title="Изменить номер для печати и PDF">{{ docNumber(doc) }}</button></span>
         </div>
         <div class="doc-line">
           <span class="dl">Datum:</span>
-          <span class="dv">{{ docDate(doc.deliveryDate) }}</span>
+          <span class="dv"><button type="button" class="head-edit" (click)="openHeadEditor($event, doc, 'date')"
+            title="Изменить дату для печати и PDF">{{ docDate(docDeliveryDate(doc)) }}</button></span>
         </div>
         <div class="doc-issued no-print">
           @if (doc.issuedAt) {
@@ -372,6 +374,40 @@
         {{ qtySaving() ? 'Сохраняю…' : 'Сохранить' }}
       </button>
       <button type="button" class="btn sm" [disabled]="qtySaving()" (click)="closeQtyEditor()">Отмена</button>
+    </div>
+  </div>
+}
+
+@if (headEdit(); as h) {
+  <div class="qty-pop-backdrop no-print" (click)="closeHeadEditor()"></div>
+  <div class="qty-pop no-print" role="dialog" aria-label="Изменение реквизита документа"
+       [style.top]="h.top != null ? h.top + 'px' : null"
+       [style.bottom]="h.bottom != null ? h.bottom + 'px' : null"
+       [style.left.px]="h.left">
+    <div class="qty-pop-head">
+      <span>{{ h.field === 'number' ? 'Номер документа' : 'Дата документа' }}</span>
+      <button type="button" class="qx" (click)="closeHeadEditor()" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="qty-pop-name">{{ h.doc.buyer.name }}</div>
+    @if (h.field === 'number') {
+      <label class="qty-pop-field">Номер
+        <input class="head-text" type="text" maxlength="60" [ngModel]="headDraft()"
+               (ngModelChange)="headDraft.set($event)" (keydown.enter)="saveHeadEditor()" />
+      </label>
+    } @else {
+      <label class="qty-pop-field">Дата
+        <input class="head-date" type="date" [ngModel]="headDraft()"
+               (ngModelChange)="headDraft.set($event ?? '')" (keydown.enter)="saveHeadEditor()" />
+      </label>
+      <div class="qty-pop-hint">В документе: <b>{{ docDate(headDraft()) }}</b></div>
+    }
+    <div class="qty-pop-warn" role="note">
+      Не сохраняется в базе — влияет только на печать и скачивание PDF.
+    </div>
+    @if (headErr()) { <div class="qty-pop-err" role="alert">{{ headErr() }}</div> }
+    <div class="qty-pop-actions">
+      <button type="button" class="btn sm primary" (click)="saveHeadEditor()">Сохранить</button>
+      <button type="button" class="btn sm" (click)="closeHeadEditor()">Отмена</button>
     </div>
   </div>
 }

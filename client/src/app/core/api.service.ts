@@ -295,7 +295,8 @@ export class ApiService {
     priceMode: 'sale' | 'cost' = 'sale',
     vatRate = 20,
     lang: 'ru' | 'en' | 'sr' = 'sr',
-    sort?: { key: string; dir: 'asc' | 'desc' } | null
+    sort?: { key: string; dir: 'asc' | 'desc' } | null,
+    overrides?: Record<number, M.ReportOverride>
   ): Observable<HttpResponse<Blob>> {
     const params: Record<string, string> = { date };
     if (storeId !== undefined) params['storeId'] = String(storeId);
@@ -306,6 +307,7 @@ export class ApiService {
       params['sort'] = sort.key;
       params['sortDir'] = sort.dir;
     }
+    if (overrides && Object.keys(overrides).length) params['overrides'] = JSON.stringify(overrides);
     return this.http.get(`${this.base}/orders/report/pdf`, { params, responseType: 'blob', observe: 'response' });
   }
   /** Изменить количество упаковок позиции в заказе (офис) — строка заказа перезаписывается. */
@@ -514,8 +516,10 @@ export class ApiService {
     return this.http.get<M.OrderReport>(`${this.base}/store/orders/report`, { params: { date } });
   }
   /** Своя Otpremnica за дату файлом PDF: один документ, имя из Content-Disposition. */
-  myOrderReportPdf$(date: string): Observable<HttpResponse<Blob>> {
-    return this.http.get(`${this.base}/store/orders/report/pdf`, { params: { date }, responseType: 'blob', observe: 'response' });
+  myOrderReportPdf$(date: string, overrides?: Record<number, M.ReportOverride>): Observable<HttpResponse<Blob>> {
+    const params: Record<string, string> = { date };
+    if (overrides && Object.keys(overrides).length) params['overrides'] = JSON.stringify(overrides);
+    return this.http.get(`${this.base}/store/orders/report/pdf`, { params, responseType: 'blob', observe: 'response' });
   }
 
   // ---- журнал действий (кто, что, когда) ----

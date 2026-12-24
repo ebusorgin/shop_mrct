@@ -6,7 +6,7 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
 import { httpErr } from '../core/format';
-import { OrderReport, PointCard, ReportDoc, ReportLine } from '../core/models';
+import { OrderReport, PointCard, ReportDoc, ReportLine, ReportOverride } from '../core/models';
 import { DeliveryWriteoffComponent } from './delivery-writeoff.component';
 import { RecipesComponent } from '../pages/recipes.component';
 
@@ -121,6 +121,18 @@ export class OrderReportComponent implements OnInit {
   /** Скачивание zip-архива с PDF-документами даты. */
   pdfBusy = signal(false);
   pdfErr = signal('');
+  /** Временные правки шапки (номер/дата) для печати и PDF; в БД не сохраняются. */
+  readonly docOverrides = signal<Record<number, ReportOverride>>({});
+  readonly headEdit = signal<{
+    doc: ReportDoc;
+    field: 'number' | 'date';
+    original: string;
+    left: number;
+    top: number | null;
+    bottom: number | null;
+  } | null>(null);
+  headDraft = signal('');
+  headErr = signal('');
   /** Прошлая доставка — история: количество в таких заказах не редактируется. */
   readonly qtyLocked = computed(() => !this.date || this.date < isoToday());
   orderNote = signal('');
@@ -451,8 +463,8 @@ export class OrderReportComponent implements OnInit {
     this.pdfBusy.set(true);
     this.pdfErr.set('');
     const request$ = this.storeMode
-      ? this.api.myOrderReportPdf$(this.date)
-      : this.api.downloadOrderReportFile$(this.date, this.storeId(), this.priceMode(), this.vatRate(), this.lang(), this.sort());
+      ? this.api.myOrderReportPdf$(this.date, this.headOverridesParam())
+      : this.api.downloadOrderReportFile$(this.date, this.storeId(), this.priceMode(), this.vatRate(), this.lang(), this.sort(), this.headOverridesParam());
     request$.pipe(
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.pdfBusy.set(false)),
@@ -467,7 +479,7 @@ export class OrderReportComponent implements OnInit {
         const header = resp.headers.get('Content-Disposition') ?? '';
         const match = header.match(/filename="?([^";]+)"?/);
         const fallback = this.documents().length === 1
-          ? `Otpremnica-${this.documents()[0].number}.pdf`
+          ? `Otpremnica-${this.docNumber(this.documents()[0])}.pdf`
           : `otpremnice-${this.date}.zip`;
         const name = match ? match[1] : fallback;
         const url = URL.createObjectURL(blob);
@@ -501,6 +513,79 @@ export class OrderReportComponent implements OnInit {
   /** Документ зафиксирован (выписан) — живая правка заказа на него больше не влияет. */
   frozen(doc: ReportDoc): boolean {
     return !!doc.issuedAt;
+  }
+
+  // ── временная правка номера и даты в шапке ───────────────────────────
+  docNumber(doc: ReportDoc): string {
+    return this.docOverrides()[doc.orderId]?.number ?? doc.number;
+  }
+
+  docDeliveryDate(doc: ReportDoc): string {
+    return this.docOverrides()[doc.orderId]?.date ?? doc.deliveryDate;
+  }
+
+  openHeadEditor(ev: MouseEvent, doc: ReportDoc, field: 'number' | 'date'): void {
+    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const width = 290;
+    const openUp = rect.bottom + 230 > window.innerHeight;
+    this.headErr.set('');
+    this.headDraft.set(field === 'number' ? this.docNumber(doc) : this.docDeliveryDate(doc));
+    this.headEdit.set({
+      doc,
+      field,
+      original: field === 'number' ? doc.number : doc.deliveryDate,
+      left: Math.max(8, Math.min(rect.left - 20, window.innerWidth - width - 8)),
+      top: openUp ? null : rect.bottom + 4,
+      bottom: openUp ? window.innerHeight - rect.top + 4 : null,
+    });
+  }
+
+  closeHeadEditor(): void {
+    this.headEdit.set(null);
+    this.headErr.set('');
+  }
+
+  saveHeadEditor(): void {
+    const h = this.headEdit();
+    if (!h) return;
+    const value = String(this.headDraft() ?? '').trim();
+    if (h.field === 'number') {
+      if (!value || value.length > 60 || /[\u0000-\u001f\u007f]/.test(value)) {
+        this.headErr.set('Укажите номер документа (до 60 символов)');
+        return;
+      }
+    } else {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        this.headErr.set('Укажите дату документа');
+        return;
+      }
+      const parsed = new Date(`${value}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+        this.headErr.set('Некорректная дата');
+        return;
+      }
+    }
+    const orderId = h.doc.orderId;
+    const key = h.field;
+    this.docOverrides.update((map) => {
+      const next: ReportOverride = { ...(map[orderId] ?? {}) };
+      if (value === h.original) delete next[key];
+      else next[key] = value;
+      const updated = { ...map };
+      if (next.number !== undefined || next.date !== undefined) updated[orderId] = next;
+      else delete updated[orderId];
+      return updated;
+    });
+    this.closeHeadEditor();
+  }
+
+  private headOverridesParam(): Record<number, ReportOverride> | undefined {
+    const ids = new Set(this.documents().map((d) => d.orderId));
+    const selected: Record<number, ReportOverride> = {};
+    for (const [key, value] of Object.entries(this.docOverrides())) {
+      if (ids.has(Number(key))) selected[Number(key)] = value;
+    }
+    return Object.keys(selected).length ? selected : undefined;
   }
 
   stamp(iso: string | null | undefined): string {

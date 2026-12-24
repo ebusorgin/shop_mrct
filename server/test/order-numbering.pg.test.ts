@@ -205,6 +205,36 @@ test('номера до выписки выстраиваются по поря�
   assert.equal(await counterValue(y), 901);
 });
 
+test('открытые даты нумеруются подряд в порядке доставки и не перемешиваются', async () => {
+  const y = await currentYear();
+  const s3 = await makeStore('Mix 38103');
+  const s5 = await makeStore('Mix 38105');
+  const s7 = await makeStore('Mix 38107');
+  const d1 = await dateOffset(3);
+  const d2 = await dateOffset(5);
+  const o3 = await makeOrderOn(s3, d1);
+  const o5 = await makeOrderOn(s5, d1);
+  const o3b = await makeOrderOn(s3, d2);
+
+  // Две даты получили номера по мере открытия отчётов.
+  await numbering.ensureDeliveryDocNumbers(d1);
+  await numbering.ensureDeliveryDocNumbers(d2);
+  assert.equal(await docOf(o3), '867');
+  assert.equal(await docOf(o5), '868');
+  assert.equal(await docOf(o3b), '869');
+
+  // Поздний заказ на раннюю дату сдвигает следующую открытую дату:
+  // обе даты остаются непрерывными, дыры нет.
+  const late = await makeOrderOn(s7, d1);
+  assert.equal(await numbering.ensureDeliveryDocNumbers(d1), 1);
+  assert.equal(await docOf(o3), '867');
+  assert.equal(await docOf(o5), '868');
+  assert.equal(await docOf(late), '869');
+  assert.equal(await docOf(o3b), '870');
+  assert.equal(await counterValue(y), 870);
+  assert.equal(await yearOf(o3b), y);
+});
+
 test('выписанную дату отчёт не перенумеровывает', async () => {
   const y = await currentYear();
   const s3 = await makeStore('Mix 38103');
@@ -267,9 +297,10 @@ test('с нового года счётчик начинается с 1', async 
 });
 
 test('параллельная печать не выдаёт один номер дважды', async () => {
+  const y = await currentYear();
+  const date = `${y}-12-31`;
   const stores = await Promise.all(['Mix 38103', 'Mix 38104', 'Mix 38105', 'Mix 38106', 'Mix 38107', 'Mix 38108'].map(makeStore));
-  const orders = await Promise.all(stores.map((store) => makeOrder(store, 6)));
-  const date = await dateOffset(6);
+  const orders = await Promise.all(stores.map((store) => makeOrderOn(store, date)));
 
   const [a, b] = await Promise.all([
     numbering.ensureDeliveryDocNumbers(date),
@@ -287,10 +318,10 @@ test('параллельная печать не выдаёт один номе�
 
 test('параллельная печать одной даты завершается без ошибок и нумерует каждый заказ один раз', async () => {
   const y = await currentYear();
+  const date = `${y}-12-31`;
   const codes = ['Mix 38103', 'Mix 38104', 'Mix 38105', 'Mix 38106', 'Mix 38107', 'Mix 38108'];
   const stores = await Promise.all(codes.map(makeStore));
-  const orders = await Promise.all(stores.map((store) => makeOrder(store, 9)));
-  const date = await dateOffset(9);
+  const orders = await Promise.all(stores.map((store) => makeOrderOn(store, date)));
 
   const [a, b] = await Promise.all([
     numbering.ensureDeliveryDocNumbers(date),

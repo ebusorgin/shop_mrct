@@ -42,14 +42,15 @@ async function nextDocNo(client: PoolClient, year: number): Promise<number> {
 }
 
 /**
- * Номера для всех заказов даты доставки — подряд в порядке печати документов
- * (код магазина, затем id). Вызывается при построении отчёта, списании и выписке;
- * строки блокируются, чтобы параллельная печать не выдала номер дважды.
- * Нумеруется вся дата целиком, даже если отчёт открыт по одному магазину.
+ * Номера для всех ещё не выписанных дат года — подряд в порядке печати
+ * (дата доставки, код магазина, id). Вызывается при построении отчёта, списании
+ * и выписке; строки блокируются, чтобы параллельная печать не выдала номер дважды.
  * Уже выписанная дата не переставляется: снапшот order_documents подписан.
  *
  * Номера, выданные до смены схемы (в порядке сохранений), здесь выстраиваются
- * заново: новый ряд = существующие номера даты + свежие из счётчика, по возрастанию.
+ * заново: существующие номера открытых заказов и свежие из счётчика — один
+ * возрастающий ряд. Новый заказ более ранней даты сдвигает номера следующих
+ * открытых дат, поэтому внутри каждой даты номера остаются непрерывными.
  */
 export async function ensureDeliveryDocNumbers(deliveryDate: string): Promise<number> {
   return tx(client=>numberDeliveryTx(client,deliveryDate));
@@ -71,6 +72,9 @@ export async function numberShipmentTx(c:PoolClient,date:string,orderId:number) 
 }
 
 export async function numberDeliveryTx(client:PoolClient,deliveryDate:string):Promise<number> {
+    const year = Number(deliveryDate.slice(0,4));
+    // Общий ряд на год: нумерация открытых дат затрагивает все открытые даты.
+    await client.query('select pg_advisory_xact_lock(71014, $1)', [year]);
     await lockDeliveryDate(client, deliveryDate);
     const issued = await client.query(
       'select 1 from order_documents where delivery_date = $1::date limit 1',
@@ -86,7 +90,6 @@ export async function numberDeliveryTx(client:PoolClient,deliveryDate:string):Pr
           and not exists(select 1 from order_documents d
             where d.delivery_date=o.delivery_date and d.store_id=o.store_id)
         order by s.code,o.id for update of o`, [deliveryDate]);
-      const year = Number(deliveryDate.slice(0,4));
       for (const order of late) {
         await client.query('update store_orders set doc_year=$2,doc_no=$3 where id=$1',
           [order.id,year,await nextDocNo(client,year)]);
@@ -98,15 +101,18 @@ export async function numberDeliveryTx(client:PoolClient,deliveryDate:string):Pr
       `select o.id, extract(year from o.delivery_date)::int as doc_year, o.doc_no::text as doc_no
          from store_orders o
          join stores s on s.id = o.store_id
-        where o.delivery_date = $1::date
-          and o.delivery_date >= current_date
-        order by s.code, o.id
+        where o.delivery_date >= current_date
+          and extract(year from o.delivery_date)::int = $1
+          and not exists (
+            select 1 from order_documents d
+             where d.delivery_date = o.delivery_date and d.store_id = o.store_id)
+        order by o.delivery_date, s.code, o.id
           for update of o`,
-      [deliveryDate]
+      [year]
     );
     if (!rows.length) return 0;
 
-    // Номера, уже закреплённые за датой, и новые из счётчика — один возрастающий ряд.
+    // Номера всех открытых дат года — один возрастающий ряд по порядку печати.
     const numbers: number[] = [];
     for (const row of rows) {
       if (row.doc_no != null) numbers.push(Number(row.doc_no));
@@ -120,13 +126,16 @@ export async function numberDeliveryTx(client:PoolClient,deliveryDate:string):Pr
     }
     numbers.sort((a, b) => a - b);
 
-    if (rows.every((row, i) => row.doc_no != null && Number(row.doc_no) === numbers[i])) return assigned;
+    if (rows.every((row, i) =>
+      row.doc_no != null && Number(row.doc_no) === numbers[i] && Number(row.doc_year) === year)) {
+      return assigned;
+    }
 
     // Номера переставляются местами, поэтому сначала освобождаем их:
     // иначе уникальный индекс (doc_year, doc_no) сработает на промежуточном состоянии.
     await client.query(
-      'update store_orders set doc_no = null where delivery_date = $1::date and doc_no is not null',
-      [deliveryDate]
+      'update store_orders set doc_no = null where id = any($1::int[])',
+      [rows.map(row => Number(row.id))]
     );
     for (let i = 0; i < rows.length; i++) {
       await client.query(
